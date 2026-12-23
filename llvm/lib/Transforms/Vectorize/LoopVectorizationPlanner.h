@@ -751,6 +751,10 @@ class VFSelectionContext {
   /// collectInLoopReductions.
   SmallPtrSet<PHINode *, 4> InLoopReductions;
 
+  // Computed once before choosing vector widths and reductions.
+  unsigned ByteCountTC = 0;
+  unsigned getProfitableByteCountTC() const;
+
   /// Maximum safe number of elements to be processed per vector iteration,
   /// which do not prevent store-load forwarding and are safe with regard to the
   /// memory dependencies. Required for EVL-based vectorization, where this
@@ -809,6 +813,13 @@ public:
 
   /// \return True if scalable vectors are supported by the target or forced.
   bool supportsScalableVectors() const;
+
+  // Let the target choose interleaving when the length is unknown.
+  static constexpr unsigned UnknownByteCount = ~0u;
+
+  /// Whether to count matching bytes by reducing a comparison mask.
+  bool preferByteCount() const { return ByteCountTC != 0; }
+  unsigned getByteCountTC() const { return ByteCountTC; }
 
   /// Collect element types in the loop that need widening.
   void collectElementTypesForWidening(
