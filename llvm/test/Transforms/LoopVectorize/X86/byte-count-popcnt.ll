@@ -1,3 +1,15 @@
+; RUN: opt -passes='loop-vectorize,instcombine,simplifycfg,instcombine' -mcpu=znver4 -S %s | FileCheck %s --check-prefix=WHOLE
+; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=znver4 -experimental-count-uf=4 -S %s | FileCheck %s --check-prefix=FOUR
+; FOUR-LABEL: define i64 @pointer_count(
+; FOUR: icmp ult i64 %n, 64
+; FOUR: icmp ult i64 %n, 256
+; FOUR-COUNT-4: load <64 x i8>
+; FOUR-COUNT-4: @llvm.ctpop.i64(
+; FOUR: load <64 x i8>
+; FOUR: @llvm.ctpop.i64(
+; FOUR: @llvm.masked.load.v64i8
+; FOUR: @llvm.ctpop.i64(
+; FOUR: ret i64
 ; RUN: opt -passes=loop-vectorize,instcombine -enable-epilogue-vectorization=false -mcpu=haswell -S %s | FileCheck %s --check-prefix=NOEPI
 ; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -S %s | FileCheck %s --check-prefix=AVX2
 ; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -mattr=-popcnt -S %s | FileCheck %s --check-prefix=SOFT
@@ -177,6 +189,7 @@ exit:
 ; A pointer induction with a runtime needle, as in std::count.
 ; ZEN-LABEL: define i64 @pointer_count(
 ; ZEN: icmp ult i64 %n, 64
+; ZEN: icmp ult i64 %n, 128
 ; ZEN: load <64 x i8>
 ; ZEN: @llvm.ctpop.i64(
 ; ZEN: [[TAIL:%.*]] = call <64 x i8> @llvm.masked.load.v64i8.p0({{.*}}, <64 x i1> [[MASK:%[^,]+]],
@@ -222,10 +235,10 @@ exit:
 
 ; If the trip count is a multiple of 64, the vectorizer can delete the
 ; scalar loop during execution of the main plan.
-; ZEN-LABEL: define i64 @whole_vectors(
-; ZEN: @llvm.ctpop.i64(
-; ZEN-NOT: @llvm.masked.load
-; ZEN: ret i64
+; WHOLE-LABEL: define i64 @whole_vectors(
+; WHOLE: @llvm.ctpop.i64(
+; WHOLE-NOT: @llvm.masked.load
+; WHOLE: ret i64
 define i64 @whole_vectors(ptr %p, i64 %len, i8 %needle) {
 entry:
   %n = and i64 %len, -64

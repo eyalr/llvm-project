@@ -7402,6 +7402,8 @@ static void preparePlanForEpilogueVectorLoop(
                  EpilogueLoopStep, SE);
 }
 
+static cl::opt<unsigned> CountUF("experimental-count-uf", cl::Hidden, cl::init(2));
+
 // For an unprofiled pointer count, the scalar remainder has 1..63 bytes:
 // the main loop consumes 64 bytes, its bypass threshold is at most 64,
 // and no runtime check can route the full input to the remainder.
@@ -7708,6 +7710,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     if (IsInnerLoop)
       IC = LVP.selectInterleaveCount(*BestPlanPtr, VF.Width, VF.Cost);
 
+    if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
+        VF.Width == ElementCount::getFixed(64) && IC == 1 && !UserIC &&
+        (CountUF == 2 || CountUF == 4) && getMaskedCountLoad(L, LVL, *TTI))
+      IC = CountUF;
     unsigned SelectedIC = UserIC > 0 ? UserIC : IC;
     //  Optimistically generate runtime checks if they are needed. Drop them if
     //  they turn out to not be profitable.
@@ -7923,7 +7929,7 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   // Executing the plan can delete an unreachable scalar loop.
   WeakVH MaskedCount;
   if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
-      VF.Width == ElementCount::getFixed(64) && IC == 1 &&
+      VF.Width == ElementCount::getFixed(64) &&
       VF.MinProfitableTripCount.getKnownMinValue() <= 64 &&
       !Checks.hasChecks() && ScalarEpilogueAllowed && !BestPlan.hasTailFolded() &&
       !BestPlan.requiresScalarEpilogue())
@@ -7931,6 +7937,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   std::unique_ptr<VPlan> EpiPlan =
       MaskedCount ? nullptr : LVP.selectBestEpiloguePlan(
                                  BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
+  if (MaskedCount && IC > 1) {
+    EpiPlan.reset(BestPlan.duplicate());
+    EpiPlan->setVF(VF.Width);
+  }
   bool HasBranchWeights =
       hasBranchWeightMD(*L->getLoopLatch()->getTerminator());
   if (EpiPlan) {
@@ -7998,6 +8008,8 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     DEBUG_WITH_TYPE(VerboseDebug, {
       dbgs() << "final fn:\n" << *L->getHeader()->getParent() << "\n";
     });
+    if (MaskedCount)
+      emitMaskedCount(L, cast<LoadInst>(MaskedCount), *SE);
     ++LoopsEpilogueVectorized;
   } else {
     LVP.addMinimumIterationCheck(BestPlan, BestPlan,
