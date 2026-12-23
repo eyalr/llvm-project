@@ -27,8 +27,14 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/Support/BranchProbability.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
+
+static cl::opt<bool> AlignCompactLoops(
+    "x86-experimental-align-compact-loops", cl::Hidden,
+    cl::desc("Try bounded 32-byte alignment for compact Zen 4 loops"));
 
 /// A block (or edge) is cold relative to a reference block if its frequency is
 /// less than this fraction of the reference block's frequency.
@@ -76,6 +82,36 @@ bool BBSectionsBlockAlignmentProfile::isEdgeColdRelativeToDest(
   return BranchProbability::getBranchProbability(Count, DstCount) <= ColdProb;
 }
 
+// Prefer a 32-byte boundary for compact, single-block X86 loops.
+// Instruction count is a proxy for encoded size before branch relaxation.
+static unsigned compactLoopPadding(const MachineFunction &MF,
+                                   const MachineLoop &L,
+                                   const MachineBasicBlock &BB) {
+  if (MF.getTarget().getTargetTriple().getArch() != Triple::x86_64 ||
+      MF.getSubtarget().getTuneCPU() != "znver4" ||
+      MF.getSubtarget().getCacheLineSize() != 64 ||
+      MF.getFunction().hasOptSize() || L.getNumBlocks() != 1 ||
+      L.getHeader() != &BB || !BB.isSuccessor(&BB))
+    return 0;
+
+  unsigned Count = 0;
+  bool HasLoad = false;
+  for (const MachineInstr &MI : BB) {
+    if (MI.isMetaInstruction())
+      continue;
+    if (++Count > 8 || MI.isInlineAsm() || MI.isCall() || MI.isPseudo())
+      return 0;
+    HasLoad |= MI.mayLoad();
+  }
+  if (!HasLoad || Count < 4)
+    return 0;
+
+  // With a 32-byte alignment, skipping padding of more than K bytes
+  // leaves the header in the first 31-K bytes after the boundary.
+  // Reserve roughly four bytes per instruction pair beyond the first four.
+  return Count >= 7 ? 23 : Count >= 5 ? 19 : 15;
+}
+
 /// Assigns loop alignments to the blocks of \p MF after block layout is
 /// finalized, using \p Prof for profile queries, and applies the
 /// `-align-all-blocks` and `-align-all-nofallthru-blocks` overrides.
@@ -115,6 +151,7 @@ static void alignMachineBlocksImpl(MachineFunction &MF,
     // Query the block being aligned rather than only the LoopInfo header.
     // After loop rotation, BB can be a different backedge destination.
     const Align PrefAlign = TLI->getPrefLoopAlignment(MF, L, &BB);
+    bool HasExplicitAlignment = false;
     unsigned MDAlign = 1;
     MDNode *LoopID = L->getLoopID();
     if (LoopID) {
@@ -126,6 +163,7 @@ static void alignMachineBlocksImpl(MachineFunction &MF,
         if (S == nullptr)
           continue;
         if (S->getString() == "llvm.loop.align") {
+          HasExplicitAlignment = true;
           MDAlign =
               mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
         }
@@ -164,6 +202,15 @@ static void alignMachineBlocksImpl(MachineFunction &MF,
         MaxBytes = *Opts.max_bytes_for_alignment;
       else
         MaxBytes = TLI->getMaxPermittedBytesForAlignment(&BB);
+      if (AlignCompactLoops && LoopAlign == Align(16) &&
+          !HasExplicitAlignment && !MaxBytes && !Opts.max_bytes_for_alignment &&
+          !MF.getTarget().Options.LoopAlignment && !Opts.align_all_blocks &&
+          !Opts.align_all_nofallthru_blocks) {
+        if (unsigned Budget = compactLoopPadding(MF, *L, BB)) {
+          BB.setAlignment(Align(32), Budget);
+          return;
+        }
+      }
       BB.setMaxBytesForAlignment(MaxBytes);
     };
 
