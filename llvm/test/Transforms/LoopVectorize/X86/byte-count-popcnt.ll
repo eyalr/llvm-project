@@ -1,0 +1,163 @@
+; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -S %s | FileCheck %s --check-prefix=AVX2
+; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -mattr=-popcnt -S %s | FileCheck %s --check-prefix=SOFT
+; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=znver4 -S %s | FileCheck %s --check-prefix=ZEN
+
+; AVX2-LABEL: define i64 @count(
+; AVX2-COUNT-2: load <32 x i8>
+; AVX2: call {{.*}}@llvm.ctpop.i32(
+; AVX2: ret i64
+; SOFT-LABEL: define i64 @count(
+; SOFT-NOT: @llvm.ctpop
+; SOFT: call i64 @llvm.vector.reduce.add
+; SOFT-NOT: @llvm.ctpop
+; SOFT: ret i64
+; ZEN-LABEL: define i64 @count(
+; ZEN: load <64 x i8>
+; ZEN-NOT: load <64 x i8>
+; ZEN: call {{.*}}@llvm.ctpop.i64(
+; ZEN-NOT: load <64 x i8>
+; ZEN: ret i64
+
+target triple = "x86_64-unknown-linux-gnu"
+
+define i64 @count(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i64 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, 4096
+  br i1 %done, label %exit, label %loop, !llvm.loop !2
+exit:
+  %sum = phi i64 [ %add, %loop ]
+  ret i64 %sum
+}
+
+; AVX2-LABEL: define i64 @short_profile(
+; AVX2: load <4 x i8>
+; AVX2-NOT: @llvm.ctpop
+; AVX2: ret i64
+define i64 @short_profile(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i64 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop, !llvm.loop !0
+exit:
+  %sum = phi i64 [ %add, %loop ]
+  ret i64 %sum
+}
+
+; AVX2-LABEL: define i64 @unknown(
+; AVX2: load <4 x i8>
+; AVX2-NOT: @llvm.ctpop
+; AVX2: ret i64
+define i64 @unknown(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i64 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop, !llvm.loop !2
+exit:
+  %sum = phi i64 [ %add, %loop ]
+  ret i64 %sum
+}
+
+; AVX2-LABEL: define i64 @medium(
+; AVX2: load <32 x i8>
+; AVX2-NOT: load <32 x i8>
+; AVX2: call {{.*}}@llvm.ctpop.i32(
+; AVX2: ret i64
+define i64 @medium(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i64 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, 64
+  br i1 %done, label %exit, label %loop, !llvm.loop !4
+exit:
+  %sum = phi i64 [ %add, %loop ]
+  ret i64 %sum
+}
+
+; ZEN-LABEL: define i64 @partial(
+; ZEN-NOT: @llvm.ctpop
+; ZEN: ret i64
+define i64 @partial(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i64 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, 95
+  br i1 %done, label %exit, label %loop
+exit:
+  %sum = phi i64 [ %add, %loop ]
+  ret i64 %sum
+}
+
+; AVX2-LABEL: define i32 @count32(
+; AVX2: load <32 x i8>
+; AVX2: call {{.*}}@llvm.ctpop.i32(
+; AVX2: ret i32
+define i32 @count32(ptr %p, i64 %n) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %s = phi i32 [ 0, %entry ], [ %add, %loop ]
+  %ptr = getelementptr i8, ptr %p, i64 %i
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp ugt i8 %v, 10
+  %inc = zext i1 %cmp to i32
+  %add = add i32 %s, %inc
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, 4096
+  br i1 %done, label %exit, label %loop, !llvm.loop !2
+exit:
+  %sum = phi i32 [ %add, %loop ]
+  ret i32 %sum
+}
+
+!0 = distinct !{!0, !1}
+!1 = !{!"llvm.loop.estimated_trip_count", i32 29}
+
+!2 = distinct !{!2, !3}
+!3 = !{!"llvm.loop.estimated_trip_count", i32 4096}
+!4 = distinct !{!4, !5}
+!5 = !{!"llvm.loop.estimated_trip_count", i32 64}
