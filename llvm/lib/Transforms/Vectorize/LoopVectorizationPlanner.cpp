@@ -21,6 +21,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
 #include "llvm/Transforms/Vectorize/LoopVectorizationLegality.h"
 #include "llvm/Transforms/Vectorize/LoopVectorize.h"
 
@@ -521,8 +522,75 @@ VFSelectionContext::getTypeWidthsForVFSelection() const {
   return {MinWidthForMaxBandwidth, MinWidth, MaxWidth};
 }
 
+// Reducing a zero-extended comparison inside the loop exposes ctpop and
+// lets the byte load, rather than the accumulator, determine the maximum VF.
+unsigned VFSelectionContext::getProfitableByteCountTC() const {
+  if (Legal->getReductionVars().size() != 1 || TheLoop->getNumBlocks() != 1 ||
+      OptForSize || Hints->getWidth() || Hints->getInterleave() ||
+      supportsScalableVectors())
+    return 0;
+
+  const auto &[Phi, R] = *Legal->getReductionVars().begin();
+  Type *Ty = Phi->getType();
+  if ((!Ty->isIntegerTy(32) && !Ty->isIntegerTy(64)) ||
+      R.getRecurrenceType() != Ty ||
+      R.getRecurrenceKind() != RecurKind::Add || R.hasUsesOutsideReductionChain())
+    return 0;
+
+  Instruction *Add = R.getLoopExitInstr();
+  if (!Add || Add->getOpcode() != Instruction::Add || Add->getOperand(0) != Phi)
+    return 0;
+  auto *Ext = dyn_cast<ZExtInst>(Add->getOperand(1));
+  if (!Ext || !Ext->hasOneUse())
+    return 0;
+  auto *Cmp = dyn_cast<ICmpInst>(Ext->getOperand(0));
+  if (!Cmp || !Cmp->hasOneUse() ||
+      !TheLoop->isLoopInvariant(Cmp->getOperand(1)))
+    return 0;
+  auto *Load = dyn_cast<LoadInst>(Cmp->getOperand(0));
+  if (!Load || !Load->isSimple() || !Load->hasOneUse() ||
+      !Load->getType()->isIntegerTy(8) || !TheLoop->contains(Load) ||
+      Legal->isConsecutivePtr(Load->getType(), Load->getPointerOperand()) != 1)
+    return 0;
+  for (Instruction &I : *TheLoop->getHeader())
+    if (&I != Load && I.mayReadOrWriteMemory())
+      return 0;
+
+  unsigned VF = TTI.getRegisterBitWidth(TTI::RGK_FixedWidthVector)
+                    .getFixedValue() / 8;
+  if (VF != 32 && VF != 64)
+    return 0;
+  unsigned MaxTC = PSE.getSmallConstantMaxTripCount();
+  if (MaxTC && MaxTC < VF)
+    return 0;
+
+  // The wider loop may make short inputs slower. An upper bound alone
+  // cannot justify it. Prefer an exact count, then a profile estimate,
+  // then a guaranteed minimum from the backedge count.
+  ScalarEvolution &SE = *PSE.getSE();
+  unsigned TC = SE.getSmallConstantTripCount(TheLoop);
+  if (!TC && Opts.loop_vectorize_with_block_frequency)
+    TC = getLoopEstimatedTripCount(Legal->getLoop()).value_or(0);
+  if (!TC) {
+    const SCEV *BTC = SE.getBackedgeTakenCount(TheLoop);
+    if (isa<SCEVCouldNotCompute>(BTC))
+      return 0;
+    TC = SE.getUnsignedRangeMin(BTC).getLimitedValue(UINT_MAX - 1) + 1;
+  }
+  if (TC < VF)
+    return 0;
+
+  auto *Mask = FixedVectorType::get(Cmp->getType(), VF);
+  auto Cost = TTI.getExtendedReductionCost(Instruction::Add, true, Ty, Mask,
+                                           std::nullopt, CostKind);
+  auto WideAdd = TTI.getArithmeticInstrCost(
+      Instruction::Add, FixedVectorType::get(Ty, VF), CostKind);
+  return Cost.isValid() && WideAdd.isValid() && Cost < WideAdd ? TC : 0;
+}
+
 void VFSelectionContext::collectElementTypesForWidening(
     const SmallPtrSetImpl<const Value *> *ValuesToIgnore) {
+  ByteCountTC = getProfitableByteCountTC();
   ElementTypesInLoop.clear();
   // For each block.
   for (BasicBlock *BB : TheLoop->blocks()) {
@@ -546,6 +614,7 @@ void VFSelectionContext::collectElementTypesForWidening(
         const RecurrenceDescriptor &RdxDesc =
             Legal->getRecurrenceDescriptor(PN);
         if (Opts.prefer_inloop_reductions || useOrderedReductions(RdxDesc) ||
+            preferByteCount() ||
             TTI.preferInLoopReduction(RdxDesc.getRecurrenceKind(),
                                       RdxDesc.getRecurrenceType()))
           continue;
@@ -665,7 +734,7 @@ void VFSelectionContext::collectInLoopReductions() {
     // If the target would prefer this reduction to happen "in-loop", then we
     // want to record it as such.
     if (!Opts.prefer_inloop_reductions && !useOrderedReductions(RdxDesc) &&
-        !TTI.preferInLoopReduction(Kind, Phi->getType()))
+        !preferByteCount() && !TTI.preferInLoopReduction(Kind, Phi->getType()))
       continue;
 
     // Check that we can correctly put the reductions into the loop, by
@@ -688,6 +757,21 @@ bool LoopVectorizationPlanner::isMoreProfitable(
     const unsigned MaxTripCount, bool HasTail, bool IsEpilogue) const {
   InstructionCost CostA = A.Cost;
   InstructionCost CostB = B.Cost;
+
+  // For a uniformly distributed remainder in [0, N), a width W dividing
+  // N costs (N/W - 1)/2 vector iterations and (W - 1)/2 scalar iterations.
+  // Compare twice the expected cost to avoid rounding.
+  if (IsEpilogue && Config.preferByteCount() && HasTail &&
+      A.Width.isFixed() && B.Width.isFixed() && isPowerOf2_32(MaxTripCount + 1) &&
+      !PSE.getSE()->getSmallConstantTripCount(Config.getLoop())) {
+    unsigned N = MaxTripCount + 1;
+    auto TailCost = [N](const VectorizationFactor &V) {
+      unsigned W = V.Width.getFixedValue();
+      return V.Cost * (N / W - 1) + V.ScalarCost * (W - 1);
+    };
+    if (A.Width.getFixedValue() <= N && B.Width.getFixedValue() <= N)
+      return TailCost(A) < TailCost(B);
+  }
 
   // When there is a hint to always prefer scalable vectors, honour that hint.
   if (Config.getHints().isScalableVectorizationAlwaysPreferred())

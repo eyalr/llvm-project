@@ -3219,6 +3219,13 @@ std::unique_ptr<VPlan> LoopVectorizationPlanner::selectBestEpiloguePlan(
 unsigned
 LoopVectorizationPlanner::selectInterleaveCount(VPlan &Plan, ElementCount VF,
                                                 InstructionCost LoopCost) {
+  // A full 64-bit comparison mask already fills a scalar register.
+  // For smaller masks let the usual interleave heuristics run when
+  // there is room for at least two iterations of a two-way loop.
+  if (Config.preferByteCount() && VF.isFixed() &&
+      (VF.getFixedValue() >= 64 || Config.getByteCountTC() / 4 < VF.getFixedValue()))
+    return 1;
+
   // -- The interleave heuristics --
   // We interleave the loop in order to expose ILP and reduce the loop overhead.
   // There are many micro-architectural considerations that we can't predict
