@@ -175,6 +175,17 @@ exit:
 !5 = !{!"llvm.loop.estimated_trip_count", i32 64}
 
 ; A pointer induction with a runtime needle, as in std::count.
+; ZEN-LABEL: define i64 @pointer_count(
+; ZEN: icmp ult i64 %n, 64
+; ZEN: load <64 x i8>
+; ZEN: @llvm.ctpop.i64(
+; ZEN: [[TAIL:%.*]] = call <64 x i8> @llvm.masked.load.v64i8.p0({{.*}}, <64 x i1> [[MASK:%[^,]+]],
+; ZEN: [[MATCH:%.*]] = icmp eq <64 x i8> [[TAIL]],
+; ZEN: select <64 x i1> [[MASK]], <64 x i1> [[MATCH]], <64 x i1> zeroinitializer
+; ZEN: @llvm.ctpop.i64(
+; ZEN-NOT: load i8,
+; ZEN-NOT: @llvm.masked.load
+; ZEN: ret i64
 ; AVX2-LABEL: define i64 @pointer_count(
 ; AVX2: load <32 x i8>
 ; AVX2: call {{.*}}@llvm.ctpop.i32(
@@ -186,6 +197,38 @@ exit:
 ; NOEPI: ret i64
 define i64 @pointer_count(ptr %p, i64 %n, i8 %needle) {
 entry:
+  %end = getelementptr inbounds i8, ptr %p, i64 %n
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %ph
+ph:
+  br label %loop
+loop:
+  %ptr = phi ptr [ %p, %ph ], [ %next, %loop ]
+  %s = phi i64 [ 0, %ph ], [ %add, %loop ]
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, %needle
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = getelementptr inbounds i8, ptr %ptr, i64 1
+  %done = icmp eq ptr %next, %end
+  br i1 %done, label %out, label %loop
+out:
+  %sum = phi i64 [ %add, %loop ]
+  br label %exit
+exit:
+  %r = phi i64 [ %sum, %out ], [ 0, %entry ]
+  ret i64 %r
+}
+
+; If the trip count is a multiple of 64, the vectorizer can delete the
+; scalar loop during execution of the main plan.
+; ZEN-LABEL: define i64 @whole_vectors(
+; ZEN: @llvm.ctpop.i64(
+; ZEN-NOT: @llvm.masked.load
+; ZEN: ret i64
+define i64 @whole_vectors(ptr %p, i64 %len, i8 %needle) {
+entry:
+  %n = and i64 %len, -64
   %end = getelementptr inbounds i8, ptr %p, i64 %n
   %empty = icmp eq i64 %n, 0
   br i1 %empty, label %exit, label %ph

@@ -129,6 +129,7 @@
 #include "llvm/IR/Use.h"
 #include "llvm/IR/User.h"
 #include "llvm/IR/Value.h"
+#include "llvm/IR/ValueHandle.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
@@ -7401,6 +7402,76 @@ static void preparePlanForEpilogueVectorLoop(
                  EpilogueLoopStep, SE);
 }
 
+// For an unprofiled pointer count, the scalar remainder has 1..63 bytes:
+// the main loop consumes 64 bytes, its bypass threshold is at most 64,
+// and no runtime check can route the full input to the remainder.
+static LoadInst *getMaskedCountLoad(Loop *L, LoopVectorizationLegality &Legal,
+                                    TargetTransformInfo &TTI) {
+  BasicBlock *H = L->getHeader();
+  auto *Br = dyn_cast<CondBrInst>(H->getTerminator());
+  if (!Br || Br->getSuccessor(1) != H || H->size() != 9 ||
+      !H->getModule()->getTargetTriple().isX86() ||
+      H->getModule()->getDataLayout().getPointerSizeInBits() != 64)
+    return nullptr;
+  auto *Exit = dyn_cast<ICmpInst>(Br->getCondition());
+  if (!Exit || Exit->getPredicate() != ICmpInst::ICMP_EQ ||
+      !L->isLoopInvariant(Exit->getOperand(1)))
+    return nullptr;
+  auto *Next = dyn_cast<GetElementPtrInst>(Exit->getOperand(0));
+  if (!Next || !Next->isInBounds() ||
+      !Next->getSourceElementType()->isIntegerTy(8) ||
+      Next->getNumIndices() != 1 ||
+      !Next->getOperand(1)->getType()->isIntegerTy(64) ||
+      !PatternMatch::match(Next->getOperand(1), PatternMatch::m_One()))
+    return nullptr;
+  auto *P = dyn_cast<PHINode>(Next->getPointerOperand());
+  if (!P || P->getParent() != H || P->getIncomingValueForBlock(H) != Next ||
+      P->getType()->getPointerAddressSpace() != 0)
+    return nullptr;
+  auto *Sum = Legal.getReductionVars().begin()->second.getLoopExitInstr();
+  if (!Sum->getType()->isIntegerTy(64))
+    return nullptr;
+  for (Instruction &I : *H)
+    if (&I != Sum && any_of(I.users(), [L](User *U) {
+          return !L->contains(cast<Instruction>(U));
+        }))
+      return nullptr;
+  for (Instruction &I : *H)
+    if (auto *Load = dyn_cast<LoadInst>(&I))
+      if (Load->getPointerOperand() == P &&
+          TTI.isLegalMaskedLoad(FixedVectorType::get(Load->getType(), 64),
+                                Load->getAlign(), 0))
+        return Load;
+  return nullptr;
+}
+
+// Reuse the existing scalar resume values. Mask the comparison too, since
+// an inactive lane must never count, even when the needle is zero.
+static void emitMaskedCount(Loop *L, LoadInst *Load, ScalarEvolution &SE) {
+  SE.forgetLoop(L);
+  auto *Br = cast<CondBrInst>(L->getHeader()->getTerminator());
+  Value *End = cast<ICmpInst>(Br->getCondition())->getOperand(1);
+  auto *Cmp = cast<ICmpInst>(*Load->user_begin());
+  auto *Ext = cast<ZExtInst>(*Cmp->user_begin());
+  IRBuilder<> B(Load);
+  Value *P = Load->getPointerOperand();
+  Value *N = B.CreatePtrDiff(B.getInt8Ty(), End, P);
+  Value *Bits = B.CreateLShr(B.getInt64(-1), B.CreateSub(B.getInt64(64), N));
+  Value *Active =
+      B.CreateBitCast(Bits, FixedVectorType::get(B.getInt1Ty(), 64));
+  Value *Bytes = B.CreateMaskedLoad(FixedVectorType::get(B.getInt8Ty(), 64), P,
+                                    Load->getAlign(), Active);
+  Value *Needle = B.CreateVectorSplat(64, Cmp->getOperand(1));
+  Value *Matches = B.CreateICmp(Cmp->getPredicate(), Bytes, Needle);
+  Value *Valid = B.CreateSelect(Active, Matches,
+                                Constant::getNullValue(Active->getType()));
+  Value *Count = B.CreateUnaryIntrinsic(Intrinsic::ctpop,
+                                        B.CreateBitCast(Valid, B.getInt64Ty()));
+  Ext->replaceAllUsesWith(Count);
+  Br->setCondition(B.getTrue());
+  Br->setMetadata(LLVMContext::MD_prof, nullptr);
+  RecursivelyDeleteTriviallyDeadInstructions(Ext);
+}
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -7849,8 +7920,17 @@ bool LoopVectorizePass::processLoop(Loop *L) {
 
   VPlan &BestPlan = *BestPlanPtr;
   // Consider vectorizing the epilogue too if it's profitable.
+  // Executing the plan can delete an unreachable scalar loop.
+  WeakVH MaskedCount;
+  if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
+      VF.Width == ElementCount::getFixed(64) && IC == 1 &&
+      VF.MinProfitableTripCount.getKnownMinValue() <= 64 &&
+      !Checks.hasChecks() && ScalarEpilogueAllowed && !BestPlan.hasTailFolded() &&
+      !BestPlan.requiresScalarEpilogue())
+    MaskedCount = getMaskedCountLoad(L, LVL, *TTI);
   std::unique_ptr<VPlan> EpiPlan =
-      LVP.selectBestEpiloguePlan(BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
+      MaskedCount ? nullptr : LVP.selectBestEpiloguePlan(
+                                 BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
   bool HasBranchWeights =
       hasBranchWeightMD(*L->getLoopLatch()->getTerminator());
   if (EpiPlan) {
@@ -7929,6 +8009,8 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       LLVM_DEBUG(dbgs() << "Vectorizing outer loop in \"" << F->getName()
                         << "\"\n");
     LVP.executePlan(VF.Width, IC, BestPlan, Checks.hasChecks());
+    if (MaskedCount)
+      emitMaskedCount(L, cast<LoadInst>(MaskedCount), *SE);
     ++LoopsVectorized;
   }
 
