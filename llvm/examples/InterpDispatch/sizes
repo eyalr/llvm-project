@@ -1,0 +1,8 @@
+set -eu
+for l in py lua sql;do
+ for v in "$@";do
+ f=w/out/$l-$v
+ [ -x "$f" ]||continue
+ echo $l $v $(size -A "$f"|awk '$1==".text"{print $2}') $(stat -c%s "$f") $(nm -S "$f"|awk '$4=="luaV_execute"||$4=="sqlite3VdbeExec"||$4=="_PyEval_EvalFrameDefault"{print $2}')
+ done
+done

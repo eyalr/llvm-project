@@ -1,0 +1,1 @@
+for l in py lua sql;do for v in "$@";do if [ -s w/out/$l-$v.o ];then echo -n "$l $v ";objdump -d w/out/$l-$v.o|awk '/^[0-9a-f]+ </{f=($2 ~ /<(_PyEval_EvalFrameDefault|luaV_execute|sqlite3VdbeExec)>/)} f&&/jmp.*\*/{i++}f&&/\(%rsp\)/{s++}END{print i,s}';fi;done;done

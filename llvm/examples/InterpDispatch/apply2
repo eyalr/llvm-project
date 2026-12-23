@@ -1,0 +1,7 @@
+set -eu
+case $1 in
+py) export DISPATCH_FN=_PyEval_EvalFrameDefault;;
+lua) export DISPATCH_FN=luaV_execute;;
+sql) export DISPATCH_FN=sqlite3VdbeExec;;
+esac
+opt -load-pass-plugin ./fixed.so -passes=interp-dispatch,verify "$1.bc" -o "$2.bc"

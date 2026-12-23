@@ -1,0 +1,8 @@
+set -eu
+for l in py lua; do
+ case $l in py) c=2;vs="main f0 f3 k4";;lua) c=4;vs="main f0 f1 f3 k4";;sql) c=6;vs="main f0 k4";;esac
+ taskset -c $c python3 tbench.py $l 11 $vs >$l.train
+ python3 stats.py $l.train $vs >$l.tr
+ taskset -c $c python3 bench.py $l 19 $vs >$l.final
+ python3 stats.py $l.final $vs >$l.end
+done

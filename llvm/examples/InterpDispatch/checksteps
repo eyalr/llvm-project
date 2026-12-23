@@ -1,0 +1,11 @@
+set -eu
+# SQLITE_STMTSTATUS_VM_STEP = 4. Count includes every sqlite3_step call.
+sed '/^int sqlite3_step/i int sqlite3_stmt_status(stmt*, int, int);
+     /printf("%s /i\    fprintf(stderr, "%s %d\\n", names[i], sqlite3_stmt_status(s, 4, 0));
+' sqlrun.c >w/steps.c
+for v in main f0 k4;do
+ clang -O2 -fuse-ld=lld w/steps.c w/out/sql-$v.o -lm -o w/steps
+ w/steps >/dev/null 2>w/$v.steps
+ cmp w/main.steps w/$v.steps
+done
+cat w/main.steps

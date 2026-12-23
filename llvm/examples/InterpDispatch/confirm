@@ -1,0 +1,9 @@
+set -eu
+pids=()
+for l in py lua sql;do
+ case $l in py) c=4;vs="main copy capmain capk4";; lua) c=6;vs="main copy f3 k4";; sql)c=2;vs="main copy f0 k4";;esac
+ ln -sf "$l-main" w/out/$l-copy
+ (taskset -c $c python3 bench.py $l 41 $vs >$l.confirm && python3 stats.py $l.confirm $vs >$l.report) &
+ pids+=($!)
+done
+for p in "${pids[@]}";do wait "$p";done

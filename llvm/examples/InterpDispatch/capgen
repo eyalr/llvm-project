@@ -1,0 +1,14 @@
+set -eu
+lang=$1;v=$2
+root=$PWD
+o="$PWD/w/out/$lang-$v"
+args=()
+if [[ $v == train ]];then args+=("$root/runtime.o");fi
+f=$lang-${v#cap}.bc
+if [[ ${v#cap} == main ]];then f=$lang.bc;fi
+llc -max-bytes-for-alignment=7 -O3 -relocation-model=pic -filetype=obj "$f" -o "$o.o"
+case $lang in
+lua) clang -fuse-ld=lld -o "$o" lua/lua.o "$o.o" "${args[@]}" lua/liblua.a -lm -Wl,-E -ldl;;
+py) sed "s| -o python | -o $o |;s|Python/ceval.o|$o.o ${args[*]}|" pylink | (cd py;bash -e);;
+sql) clang -fuse-ld=lld -o "$o" sqlrun.o "$o.o" "${args[@]}" -lm;;
+esac

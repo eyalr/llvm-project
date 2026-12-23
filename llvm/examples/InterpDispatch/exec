@@ -1,0 +1,8 @@
+set -eu
+lang=$1;v=$2; shift 2
+export PYTHONPATH=$PWD/py/Lib PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1
+case $lang in
+py) exec w/out/py-$v -S task.py "$@";;
+lua) exec w/out/lua-$v task.lua "$@";;
+sql) exec w/out/sql-$v "$@";;
+esac

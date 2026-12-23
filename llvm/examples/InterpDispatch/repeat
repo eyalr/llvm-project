@@ -1,0 +1,6 @@
+set -eu
+for l in py lua;do
+ case $l in py) c=6;vs="main f3 capmain capf0 capk4";; lua) c=2;vs="main f3 capmain capf0 capk4 k4";; sql)c=4;vs="main f0 k4 capmain capf0 capk4";;esac
+ (taskset -c $c python3 bench.py $l 31 $vs >$l.repeat && python3 stats.py $l.repeat $vs >$l.summary) &
+done
+wait

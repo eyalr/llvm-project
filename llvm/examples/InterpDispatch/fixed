@@ -1,0 +1,8 @@
+set -eu
+lang=$1
+for v in "${@:2}";do
+ export DISPATCH_LIMIT=1 DISPATCH_SKIP=0
+ case $v in f*) export DISPATCH_SKIP=${v#f};;k*) export DISPATCH_LIMIT=${v#k};;esac
+ DISPATCH_PROFILE=$lang.prof bash apply2 "$lang" "$lang-$v" >w/$lang-$v.log 2>&1
+ bash gen "$lang" "$v" >>w/$lang-$v.log 2>&1
+done
