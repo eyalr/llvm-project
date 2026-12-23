@@ -27,6 +27,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <algorithm>
@@ -1266,6 +1267,69 @@ static OutputSection *findFirstSection(Ctx &ctx, PhdrEntry *load) {
   return nullptr;
 }
 
+static cl::opt<bool>
+    movePadding("x86-redistribute-padding", cl::Hidden,
+                cl::desc("Use spare ELF text padding to avoid split loops"));
+static cl::opt<bool> exchangeNeighbors(
+    "x86-exchange-neighbors", cl::Hidden,
+    cl::desc("Also exchange adjacent function sections within the same span"));
+
+static bool movableText(const InputSection &s) {
+  return s.kind() == InputSection::Regular && s.type == SHT_PROGBITS &&
+         s.flags == (SHF_ALLOC | SHF_EXECINSTR) &&
+         s.name().starts_with(".text.") && s.addralign() == 16 && s.getSize() &&
+         s.getSize() <= 1024 && s.dependentSections().empty();
+}
+
+// A short backward Jcc to a 16-byte boundary is a hint only. A false
+// positive affects placement, never the bytes or relocations in the section.
+static unsigned splitLoops(const InputSection &s, uint64_t addr) {
+  ArrayRef<uint8_t> bytes = s.content();
+  unsigned count = 0;
+  for (size_t start = 16; start + 17 <= bytes.size(); start += 16) {
+    if (((addr + start) & 63) != 48)
+      continue;
+    for (size_t len = 17; len <= 32 && start + len <= bytes.size(); ++len) {
+      if ((bytes[start + len - 2] & 0xf0) == 0x70 &&
+          bytes[start + len - 1] == 256 - len) {
+        ++count;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+// Return the extra leading padding. Preserve the following aligned address,
+// so no later section pays for this choice. Never alter input alignment.
+static unsigned redistribute(ArrayRef<InputSection *> rest, uint64_t pos) {
+  if (rest.size() < 2 || !movableText(*rest[0]) ||
+      rest[1]->kind() != InputSection::Regular)
+    return 0;
+  InputSection &a = *rest[0];
+  uint64_t begin = alignTo(pos, 16);
+  uint64_t end = begin + a.getSize();
+  uint64_t limit = alignTo(end, rest[1]->addralign());
+  if (limit - end >= 16 && splitLoops(a, begin) && !splitLoops(a, begin + 16))
+    return 16;
+  return 0;
+}
+
+static void exchange(MutableArrayRef<InputSection *> rest, uint64_t pos) {
+  if (rest.size() < 3 || !movableText(*rest[0]) || !movableText(*rest[1]) ||
+      rest[2]->kind() != InputSection::Regular || rest[2]->addralign() != 16)
+    return;
+  InputSection &a = *rest[0], &b = *rest[1];
+  uint64_t begin = alignTo(pos, 16);
+  // Both orders consume roundUp(A,16) + roundUp(B,16) up to the
+  // next section. The inter-function and trailing gaps trade places.
+  uint64_t bPos = begin + alignTo(a.getSize(), 16);
+  uint64_t aPos = begin + alignTo(b.getSize(), 16);
+  unsigned oldCost = splitLoops(a, begin) + splitLoops(b, bPos);
+  if (oldCost && !splitLoops(b, begin) && !splitLoops(a, aPos))
+    std::swap(rest[0], rest[1]);
+}
+
 // Assign addresses to an output section and offsets to its input sections and
 // symbol assignments. Return true if the output section's address has changed.
 bool LinkerScript::assignOffsets(OutputSection *sec) {
@@ -1371,7 +1435,21 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     // updates the output section size.
 
     auto &sections = cast<InputSectionDescription>(cmd)->sections;
-    for (InputSection *isec : sections) {
+    bool tune = movePadding && ctx.arg.emachine == EM_X86_64 &&
+                !ctx.arg.relocatable && !hasSectionsCommand &&
+                ctx.arg.symbolOrderingFile.empty() &&
+                ctx.arg.callGraphProfile.empty() &&
+                ctx.arg.sortSection == SortSectionPolicy::Default &&
+                sec->name == ".text";
+    for (auto [idx, slot] : llvm::enumerate(sections)) {
+      unsigned extra = 0;
+      if (tune) {
+        auto rest = MutableArrayRef<InputSection *>(sections).drop_front(idx);
+        if (exchangeNeighbors)
+          exchange(rest, dot);
+        extra = redistribute(rest, dot);
+      }
+      InputSection *isec = slot;
       assert(isec->getParent() == sec);
       if (isa<PotentialSpillSection>(isec))
         continue;
@@ -1380,6 +1458,7 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
       // disable the default handling if the return value is true.
       if (!(synthesizeAlign && ctx.target->synthesizeAlign(dot, isec)))
         dot = alignToPowerOf2(dot, isec->addralign());
+      dot += extra;
       isec->outSecOff = dot - sec->addr;
       dot += isec->getSize();
 
