@@ -1,0 +1,13 @@
+set -eu
+export SQLITE=mixedinputs/sqlite.o
+mkdir -p mixed
+echo main pure >mixed/versions
+for seed in 11 22 33 44 55 66 77 88;do
+ echo "$seed"
+ bash link base $seed mb.so
+ bash link tuned $seed mp.so -Wl,-mllvm,-x86-redistribute-padding
+ python3 inspectelf.py mb.so mp.so >>mixed/audit
+ for cpu in 2 4 7;do
+ taskset -c $cpu ./driver ./mb.so ./mp.so <sqlite.c >mixed/$cpu-$seed.dat
+ done
+done

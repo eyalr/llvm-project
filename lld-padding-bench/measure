@@ -1,0 +1,22 @@
+set -eu
+dir=$1
+mkdir -p $dir
+echo main exchange >$dir/versions
+clang -O2 driver.c -ldl -o driver
+clang -O2 -DNBYTES=64 driver.c -ldl -o short
+mkdir -p ${dir}short
+cp $dir/versions ${dir}short/
+for seed in 0 11 22 33 44 55 66 77 88; do
+ echo $seed
+ bash link base $seed b.so
+ bash link tuned $seed off.so
+ cmp off.so b.so
+ bash link tuned $seed pure.so -Wl,-mllvm,-x86-redistribute-padding
+ cmp pure.so b.so
+ bash link tuned $seed t.so -Wl,-mllvm,-x86-redistribute-padding,-mllvm,-x86-exchange-neighbors
+ python3 inspectelf.py b.so t.so >>$dir/audit
+ for cpu in 1 3 6; do
+ taskset -c $cpu ./driver ./b.so ./t.so <sqlite.c >$dir/$cpu-$seed.dat
+ taskset -c $cpu ./short ./b.so ./t.so <sqlite.c >${dir}short/$cpu-$seed.dat
+ done
+done

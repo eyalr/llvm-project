@@ -1,0 +1,26 @@
+set -eu
+# Run from this directory in a clean checkout.
+mkdir -p base tuned narrowld
+ln -sf "$(realpath "$1")" base/ld.lld
+ln -sf "$(realpath "$2")" tuned/ld.lld
+mkdir -p inputs mixedinputs
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c' | sha256sum -c -
+for f in kernels.c src/lz4.c src/cJSON.c src/hash.c;do
+ clang -O3 -march=znver4 -emit-llvm -c "$f" -o "$(basename "$f" .c).bc"
+done
+clang -O3 -march=znver4 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c sqlite.c -o sqlite.bc
+for f in kernels lz4 cJSON hash sqlite;do
+ llc -O3 -function-sections -filetype=obj -relocation-model=pic "$f.bc" -o inputs/$f.o
+done
+llc -O3 -function-sections -align-all-functions=6 -filetype=obj -relocation-model=pic sqlite.bc -o mixedinputs/sqlite.o
+bash measure regular
+bash mixedrun
+for d in regular regularshort mixed;do python3 layouts.py "$d";done
+python3 stress.py
+taskset -c 3 python3 cost.py
+if [ $# -eq 3 ];then
+ ln -sf "$(realpath "$3")" narrowld/ld.lld
+ bash run128
+ python3 layouts.py narrowrun
+fi

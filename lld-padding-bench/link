@@ -1,0 +1,5 @@
+set -eu
+whichlink=$1;seed=$2;out=$3;shift 3
+args=()
+if [[ $seed != 0 ]];then args+=("-Wl,--shuffle-sections=.text.*=$seed");fi
+clang -fuse-ld=lld --ld-path="$PWD/$whichlink/ld.lld" -shared -Wl,-Bsymbolic,-z,defs "${args[@]}" "$@" inputs/{kernels,lz4,cJSON,hash}.o "${SQLITE:-inputs/sqlite.o}" -lm -o "$out"

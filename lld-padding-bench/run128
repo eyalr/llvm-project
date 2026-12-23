@@ -1,0 +1,12 @@
+set -eu
+mkdir -p narrowrun
+echo main narrow >narrowrun/versions
+for seed in 0 11 22 33 44 55 66 77 88;do
+ echo "$seed"
+ bash link base $seed nb.so
+ bash link narrowld $seed np.so -Wl,-mllvm,-x86-redistribute-padding,-mllvm,-x86-exchange-neighbors
+ python3 inspectelf.py nb.so np.so >>narrowrun/audit
+ for cpu in 0 5 8;do
+ taskset -c $cpu ./driver ./nb.so ./np.so <sqlite.c >narrowrun/$cpu-$seed.dat
+ done
+done
