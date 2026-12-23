@@ -1,0 +1,5 @@
+set -eu
+mkdir -p w/plain
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c;do
+ clang -O3 -march=znver4 -fPIC -ffunction-sections -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c "$f" -o "w/plain/$(basename "$f" .c).o"
+done

@@ -1,0 +1,27 @@
+set -eu
+mkdir -p times
+for d in driver held;do
+  sed 's/r < 64;/r < 32;/' "$d.c" >"w/$d.c"
+  clang -O2 "w/$d.c" -ldl -o "$d"
+done
+function measure() {
+ local cpu=$1 sd e d
+ for sd in 0 11 22 33 101 203 307 409;do
+  for e in api callback table bounds check compact;do
+    if [[ $cpu == 5 ]];then
+      case $e in api) e=compact;;compact) e=api;;bounds) e=table;;table) e=bounds;;callback) e=check;;check) e=callback;;esac
+    fi
+    local f=w/$sd
+    cp $f/$e.so w/copy-$cpu.so
+    local libs=($f/prior.so $f/prior-new.so $f/$e.so $f/$e-new.so w/copy-$cpu.so)
+    if [[ $cpu == 5 ]];then libs=(w/copy-$cpu.so $f/$e-new.so $f/$e.so $f/prior-new.so $f/prior.so);fi
+    for d in driver held;do
+      taskset -c "$cpu" ./$d "${libs[@]}" <sqlite.c >times/$sd-$e-$cpu-$d.dat
+    done
+    echo "$sd $e $cpu"
+  done
+ done
+}
+measure 2 & pid=$!
+measure 5
+wait $pid

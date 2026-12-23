@@ -25,6 +25,7 @@
 #include "llvm/ADT/RadixTree.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -1266,6 +1267,82 @@ static OutputSection *findFirstSection(Ctx &ctx, PhdrEntry *load) {
   return nullptr;
 }
 
+static cl::opt<bool> avoidSplitLoops(
+    "x86-avoid-split-loops", cl::Hidden,
+    cl::desc(
+        "Reorder small x86-64 function sections to avoid split short loops"));
+
+static bool compactText(const InputSection &s) {
+  return s.kind() == InputSection::Regular && s.type == SHT_PROGBITS &&
+         s.flags == (SHF_ALLOC | SHF_EXECINSTR) &&
+         s.name().starts_with(".text.") && s.addralign() == 16 && s.getSize() &&
+         s.getSize() <= 256 && s.dependentSections().empty();
+}
+
+// Recognize a short conditional backedge to a 16-byte-aligned loop header.
+// For lengths 17..32 the only split start residue is 48. This byte-pattern
+// hint can be imprecise. It never controls decoding or rewriting of code.
+static unsigned splitMask(const InputSection &s) {
+  auto bytes = s.content();
+  unsigned mask = 0;
+  for (size_t end = 17; end <= bytes.size(); ++end) {
+    if ((bytes[end - 2] & 0xf0) != 0x70)
+      continue;
+    unsigned length = 256 - bytes[end - 1];
+    if (length < 17 || length > 32 || length > end || (end - length) % 16)
+      continue;
+    unsigned header = (end - length) % 64;
+    mask |= 1u << ((48 - header) / 16);
+  }
+  return mask;
+}
+
+// Exchange identically sized alignment slots within the same description.
+// Both successor addresses, and thus all intervening starts, stay fixed.
+static void exchangeCompactLoops(MutableArrayRef<InputSection *> sections,
+                                 uint64_t pos) {
+  struct Slot {
+    size_t index;
+    uint64_t addr;
+    unsigned width, mask;
+    bool bad(uint64_t at) const { return mask & (1u << ((at % 64) / 16)); }
+  };
+  SmallVector<Slot, 0> slots;
+  for (size_t i = 0; i + 1 < sections.size(); ++i) {
+    auto *s = sections[i];
+    if (isa<PotentialSpillSection>(s))
+      continue;
+    pos = alignToPowerOf2(pos, s->addralign());
+    auto *next = sections[i + 1];
+    if (compactText(*s) && next->kind() == InputSection::Regular &&
+        next->addralign() >= 16)
+      slots.push_back(
+          {i, pos, unsigned(alignToPowerOf2(s->getSize(), 16)), splitMask(*s)});
+    pos += s->getSize();
+  }
+  for (size_t i = 0; i < slots.size(); ++i) {
+    auto &s = slots[i];
+    if (!s.bad(s.addr))
+      continue;
+    Slot *partner = nullptr;
+    uint64_t distance = 131073;
+    for (size_t j = i > 256 ? i - 256 : 0; j < std::min(i + 257, slots.size());
+         ++j) {
+      auto &other = slots[j];
+      uint64_t d = std::max(s.addr, other.addr) - std::min(s.addr, other.addr);
+      if (s.width != other.width || d >= distance || s.bad(other.addr) ||
+          other.bad(s.addr))
+        continue;
+      partner = &other;
+      distance = d;
+    }
+    if (partner) {
+      std::swap(sections[s.index], sections[partner->index]);
+      std::swap(s.mask, partner->mask);
+    }
+  }
+}
+
 // Assign addresses to an output section and offsets to its input sections and
 // symbol assignments. Return true if the output section's address has changed.
 bool LinkerScript::assignOffsets(OutputSection *sec) {
@@ -1371,6 +1448,13 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     // updates the output section size.
 
     auto &sections = cast<InputSectionDescription>(cmd)->sections;
+    if (avoidSplitLoops && ctx.arg.emachine == EM_X86_64 &&
+        !ctx.arg.relocatable && !hasSectionsCommand &&
+        ctx.arg.symbolOrderingFile.empty() &&
+        ctx.arg.sortSection == SortSectionPolicy::Default &&
+        sec->name == ".text") {
+      exchangeCompactLoops(sections, dot);
+    }
     for (InputSection *isec : sections) {
       assert(isec->getParent() == sec);
       if (isa<PotentialSpillSection>(isec))
