@@ -5518,7 +5518,8 @@ void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 // short prefix to keep subsequent 32-byte loads within cache lines.
 // Only change the canonical loop with a dynamic rounded-down bound.
 static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
-                                 ScalarEvolution &SE) {
+                                 ScalarEvolution &SE,
+                                 const TargetTransformInfo &TTI) {
   using namespace PatternMatch;
   Loop *Outer = LI.getLoopFor(H);
   auto *Br = dyn_cast<CondBrInst>(H->getTerminator());
@@ -5650,6 +5651,10 @@ static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
   Value *Step = B.CreateSub(I, B.getInt64(1));
   I->addIncoming(Step, Body);
   B.CreateCondBr(B.CreateICmpEQ(Step, B.getInt64(0)), Flush, Body);
+  // The paired compare/count loop fits in 32 bytes on X86-64. Avoid
+  // placing it across a 64-byte instruction fetch boundary.
+  if (TTI.getCacheLineSize() == 64)
+    addStringMetadataToLoop(Inner, "llvm.loop.align", 32);
   Inner->setLoopAlreadyUnrolled();
   Value *Sum =
       F.CreateAdd(Last[0], Last[1]);
@@ -5943,7 +5948,8 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     legacyCSE(State.CFG.VPBB2IRBB.lookup(HeaderVPBB));
 
   if (TailMask && HeaderVPBB && BestUF == 1)
-    accumulateByteCounts(State.CFG.VPBB2IRBB.lookup(HeaderVPBB), *LI, *DT, SE);
+    accumulateByteCounts(State.CFG.VPBB2IRBB.lookup(HeaderVPBB), *LI, *DT, SE,
+                         TTI);
 
   // Wrap the generated blocks in VPIRBasicBlocks, so they can be used in the
   // epilogue plan.

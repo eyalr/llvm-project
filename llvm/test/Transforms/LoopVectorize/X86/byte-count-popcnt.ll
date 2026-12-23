@@ -301,3 +301,4 @@ done:
   %r = phi i64 [ 0, %entry ], [ %new, %latch ]
   ret i64 %r
 }
+; ZEN: !{!"llvm.loop.align", i32 32}
