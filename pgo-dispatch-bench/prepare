@@ -1,0 +1,4 @@
+set -eu
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c;do
+ clang -O3 -march=znver4 -fPIC -fprofile-use=train.profdata -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$f" -o "$(basename "$f" .c).bc"
+done

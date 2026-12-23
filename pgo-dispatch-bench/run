@@ -1,0 +1,12 @@
+set -eu
+o=$1;shift
+mkdir -p "$o"
+echo "$@" >"$o/versions"
+for seed in ${SEEDS:-0 11 22 33 44 55 66 77};do
+ echo "$seed"
+ libs=()
+ for v in "$@";do libs+=("$v/$seed.so");done
+ for cpu in ${CPUS:-1 3 6}; do
+ taskset -c "$cpu" "./${DRIVER:-apps}" "${libs[@]}" <sqlite.c >"$o/$cpu-$seed.dat"
+ done
+done

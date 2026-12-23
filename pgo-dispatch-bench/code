@@ -1,0 +1,6 @@
+set -eu
+v=$1;shift
+mkdir -p "$v"
+for f in ${MODULES:-kernels cJSON hash lz4 sqlite};do
+ ${LLC:-../backend/base} -O3 -relocation-model=pic -function-sections -filetype=obj "$@" "$f.bc" -o "$v/$f.o"
+done

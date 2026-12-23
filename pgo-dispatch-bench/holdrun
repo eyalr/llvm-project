@@ -1,0 +1,7 @@
+set -eu
+export SEEDS="101 203 307 409 511 613"
+export CPUS="2 4 7"
+export DRIVER=held
+bash link main hot ext
+bash run validation main hot ext
+python3 layouts.py validation >validreport

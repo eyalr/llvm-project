@@ -1,0 +1,9 @@
+set -eu
+for seed in ${SEEDS:-16 32 48 64 80 96 112 128};do
+ echo ".section .text.hot.pad,\"ax\",@progbits; .p2align 6; .space $seed; .section .note.GNU-stack,\"\",@progbits" >bpad.s
+ clang -c bpad.s -o pad2.o
+ for v in "$@";do
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs,--call-graph-profile-sort=none "$v"/{kernels,lz4,cJSON,hash}.o pad2.o "$v"/sqlite.o -lm -o "$v/9$seed.so"
+ nm "$v/9$seed.so"|awk -v v=$v -v s=$seed '$3=="sqlite3VdbeExec"{print v,s,$1}'
+ done
+done

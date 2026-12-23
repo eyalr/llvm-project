@@ -1,0 +1,37 @@
+set -eu
+export LLC="$(realpath "$1")"
+PATCH="$(realpath "$2")"
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p instr
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+bash code main
+bash code ext -enable-ext-tsp-block-placement
+bash code near -enable-ext-tsp-block-placement -ext-tsp-forward-distance=128 -ext-tsp-backward-distance=128
+bash code split -function-splitting=all
+LLC="$PATCH" bash code off
+LLC="$PATCH" bash code hot -ext-tsp-hot-dispatch -verify-machineinstrs
+for f in main/*.o;do cmp "$f" "${f/main/off}";done
+for f in kernels cJSON hash lz4;do cmp main/$f.o hot/$f.o;done
+for f in apps held; do clang -O2 "$f.c" -ldl -o "$f";done
+bash link main ext near split hot
+bash run trials main ext near split
+bash run hotresults main hot
+bash holdrun
+python3 measure.py ext near split hot
+for v in main hot;do
+ mkdir -p ${v}64
+ for f in kernels lz4 cJSON hash;do ln -sf ../$v/$f.o ${v}64/$f.o;done
+ llvm-objcopy --set-section-alignment=.text.hot.sqlite3VdbeExec=64 "$v/sqlite.o" "${v}64/sqlite.o"
+done
+SEEDS="16 32 48 64" bash pad2 main hot main64 hot64
+SEEDS="916 932 948 964" CPUS="2 4 7" bash run phase2 main hot main64 hot64
+SEEDS="916 932 948 964" CPUS="2 4 7" DRIVER=held bash run phase3 main hot main64 hot64
+for d in trials hotresults validation phase2 phase3;do python3 layouts.py "$d";done
