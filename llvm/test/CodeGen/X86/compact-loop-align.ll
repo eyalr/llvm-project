@@ -1,4 +1,5 @@
 ; RUN: llc -mtriple=x86_64 -mcpu=znver4 -O3 -x86-experimental-align-compact-loops < %s | FileCheck %s --check-prefix=ZEN
+; RUN: llc -mtriple=x86_64 -mcpu=znver4 -function-sections -O3 -x86-experimental-align-compact-loops < %s | FileCheck %s --check-prefix=BASE
 ; RUN: llc -mtriple=x86_64 -mcpu=znver4 -O3 < %s | FileCheck %s --check-prefix=BASE
 ; RUN: llc -mtriple=x86_64 -mcpu=znver3 -O3 -x86-experimental-align-compact-loops < %s | FileCheck %s --check-prefix=BASE
 ; RUN: llc -mtriple=x86_64 -mcpu=znver4 -O3 -x86-experimental-align-compact-loops -align-loops=16 < %s | FileCheck %s --check-prefix=BASE

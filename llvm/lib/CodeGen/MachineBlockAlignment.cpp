@@ -87,9 +87,11 @@ bool BBSectionsBlockAlignmentProfile::isEdgeColdRelativeToDest(
 static unsigned compactLoopPadding(const MachineFunction &MF,
                                    const MachineLoop &L,
                                    const MachineBasicBlock &BB) {
+  // Raising section alignment may add linker padding outside the loop budget.
   if (MF.getTarget().getTargetTriple().getArch() != Triple::x86_64 ||
       MF.getSubtarget().getTuneCPU() != "znver4" ||
       MF.getSubtarget().getCacheLineSize() != 64 ||
+      MF.getTarget().getFunctionSections() || MF.getFunction().hasSection() ||
       MF.getFunction().hasOptSize() || L.getNumBlocks() != 1 ||
       L.getHeader() != &BB || !BB.isSuccessor(&BB))
     return 0;
