@@ -1,3 +1,4 @@
+; RUN: opt -passes='loop-vectorize,instcombine,simplifycfg,instcombine' -mcpu=znver4 -S %s | FileCheck %s --check-prefix=WHOLE
 ; RUN: opt -passes=loop-vectorize,instcombine -enable-epilogue-vectorization=false -mcpu=haswell -S %s | FileCheck %s --check-prefix=NOEPI
 ; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -S %s | FileCheck %s --check-prefix=AVX2
 ; RUN: opt -passes='loop-vectorize,instcombine' -mcpu=haswell -mattr=-popcnt -S %s | FileCheck %s --check-prefix=SOFT
@@ -177,8 +178,15 @@ exit:
 ; A pointer induction with a runtime needle, as in std::count.
 ; ZEN-LABEL: define i64 @pointer_count(
 ; ZEN: icmp ult i64 %n, 64
-; ZEN: load <64 x i8>
-; ZEN: @llvm.ctpop.i64(
+; ZEN: icmp ugt i64 %n, 95
+; ZEN: %prefix.len = select
+; ZEN: @llvm.ctpop.i32(
+; ZEN: @llvm.umin.i64({{.*}}, i64 127)
+; ZEN: count.bytes:
+; ZEN-COUNT-2: load <32 x i8>
+; ZEN: count.flush:
+; ZEN: add <32 x i8>
+; ZEN: @llvm.vector.reduce.add.v32i64
 ; ZEN: [[TAIL:%.*]] = call <64 x i8> @llvm.masked.load.v64i8.p0({{.*}}, <64 x i1> [[MASK:%[^,]+]],
 ; ZEN: [[MATCH:%.*]] = icmp eq <64 x i8> [[TAIL]],
 ; ZEN: select <64 x i1> [[MASK]], <64 x i1> [[MATCH]], <64 x i1> zeroinitializer
@@ -222,10 +230,10 @@ exit:
 
 ; If the trip count is a multiple of 64, the vectorizer can delete the
 ; scalar loop during execution of the main plan.
-; ZEN-LABEL: define i64 @whole_vectors(
-; ZEN: @llvm.ctpop.i64(
-; ZEN-NOT: @llvm.masked.load
-; ZEN: ret i64
+; WHOLE-LABEL: define i64 @whole_vectors(
+; WHOLE: @llvm.ctpop.i64(
+; WHOLE-NOT: @llvm.masked.load
+; WHOLE: ret i64
 define i64 @whole_vectors(ptr %p, i64 %len, i8 %needle) {
 entry:
   %n = and i64 %len, -64
@@ -257,8 +265,9 @@ exit:
 declare i64 @read_chunk(ptr)
 ; ZEN-LABEL: define i64 @count_chunks(
 ; ZEN: byte.count.tail:
-; ZEN: [[LEN:%[^ ]+]] = sub i8
-; ZEN: @llvm.get.active.lane.mask.v64i1.i8(i8 0, i8 [[LEN]])
+; ZEN: [[LEN:%[^ ]+]] = sub i64
+; ZEN: and i64 [[LEN]], 255
+; ZEN: bitcast i64 {{.*}} to <64 x i1>
 ; ZEN: @llvm.masked.load.v64i8
 ; ZEN: @llvm.ctpop.i64
 ; ZEN: ret i64
