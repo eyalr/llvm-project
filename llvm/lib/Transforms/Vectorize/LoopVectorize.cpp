@@ -5628,6 +5628,17 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
                  BestVF, BestUF, PSE);
   RUN_VPLAN_PASS(VPlanTransforms::optimizeForVFAndUF, BestVPlan, BestVF, BestUF,
                  PSE);
+  if (MaskedCount && EpilogueVecKind == EpilogueVectorizationKind::Epilogue) {
+    // The main loop consumes 2*VF bytes. If the epilogue runs, it
+    // therefore has exactly one full vector before the masked tail.
+    VPBasicBlock *Latch =
+        BestVPlan.getVectorLoopRegion()->getExitingBasicBlock();
+    auto *Term = &Latch->back();
+    Latch->appendRecipe(new VPInstruction(VPInstruction::BranchOnCond,
+                                           BestVPlan.getTrue(), {}, {},
+                                           Term->getDebugLoc()));
+    Term->eraseFromParent();
+  }
   RUN_VPLAN_PASS(VPlanTransforms::combineRecipes, BestVPlan);
   // Check if scalar epilogue is required, before simplifying constant branches.
   const bool RequiresScalarEpilogue = BestVPlan.requiresScalarEpilogue();
@@ -7739,6 +7750,7 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   assert((IsInnerLoop || !LVP.getCostModel().maskPartialAliasing()) &&
          "Did not expect to alias-mask outer loop");
 
+  bool InterleaveCountLoop = false;
   GeneratedRTChecks Checks(Opts, PSE, DT, LI, TTI, Config.CostKind,
                            LVP.getCostModel().maskPartialAliasing());
   if (LVP.hasPlanWithVF(VF.Width)) {
@@ -7746,6 +7758,17 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     if (IsInnerLoop)
       IC = LVP.selectInterleaveCount(*BestPlanPtr, VF.Width, VF.Cost);
 
+    // Interleave only the canonical pointer count when a full-width
+    // remainder plan and a masked final vector can both be used.
+    if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
+        VF.Width == ElementCount::getFixed(64) && IC == 1 && !UserIC &&
+        !OptForSize && !F->hasOptSize() && !hasForcedEpilogueVF() &&
+        LVP.getCostModel().isEpilogueAllowed() &&
+        !BestPlanPtr->hasTailFolded() && !BestPlanPtr->requiresScalarEpilogue() &&
+        getMaskedCountLoad(L, LVL, *TTI)) {
+      InterleaveCountLoop = true;
+      IC = 2;
+    }
     unsigned SelectedIC = UserIC > 0 ? UserIC : IC;
     //  Optimistically generate runtime checks if they are needed. Drop them if
     //  they turn out to not be profitable.
@@ -7960,7 +7983,8 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   // Consider vectorizing the epilogue too if it's profitable.
   LoadInst *MaskedCount = nullptr;
   if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
-      VF.Width == ElementCount::getFixed(64) && IC == 1 &&
+      VF.Width == ElementCount::getFixed(64) &&
+      (IC == 1 || (IC == 2 && InterleaveCountLoop)) &&
       VF.MinProfitableTripCount.getKnownMinValue() <= 64 &&
       !Checks.hasChecks() && ScalarEpilogueAllowed && !BestPlan.hasTailFolded() &&
       !BestPlan.requiresScalarEpilogue())
@@ -7968,6 +7992,11 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   std::unique_ptr<VPlan> EpiPlan =
       MaskedCount ? nullptr : LVP.selectBestEpiloguePlan(
                                  BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
+  if (MaskedCount && IC == 2) {
+    // Consume the possible extra full vector before the masked tail.
+    EpiPlan.reset(BestPlan.duplicate());
+    EpiPlan->setVF(VF.Width);
+  }
   bool HasBranchWeights =
       hasBranchWeightMD(*L->getLoopLatch()->getTerminator());
   if (EpiPlan) {
@@ -8031,9 +8060,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     });
     LVP.executePlan(
         EpilogueVF, /*BestUF=*/1, BestEpiPlan, Checks.hasChecks(),
-        LoopVectorizationPlanner::EpilogueVectorizationKind::Epilogue);
+        LoopVectorizationPlanner::EpilogueVectorizationKind::Epilogue, {},
+        MaskedCount);
     DEBUG_WITH_TYPE(VerboseDebug, {
-      dbgs() << "final fn:\n" << *L->getHeader()->getParent() << "\n";
+      dbgs() << "final fn:\n" << *F << "\n";
     });
     ++LoopsEpilogueVectorized;
   } else {
