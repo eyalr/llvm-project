@@ -1,0 +1,16 @@
+set -eu
+flags=(-Wl,-mllvm,-x86-redistribute-padding,-mllvm,-x86-exchange-neighbors)
+mkdir -p slots tiny
+echo main slots unguided >slots/versions
+echo main slots >tiny/versions
+for seed in 0 11 22 33 44 55 66 77 88 101 203 307 409; do
+ echo "$seed"
+ bash link base "$seed" main.so
+ bash link quick "$seed" old.so "${flags[@]}"
+ bash link finalld "$seed" slot.so -Wl,-mllvm,-x86-redistribute-padding -Wl,-mllvm,-x86-padding-profile=hybrid.profile
+ python3 check.py "$seed" main.so slot.so old.so >> measured.txt
+ for cpu in 1 3 6; do
+ taskset -c $cpu ./driver ./main.so ./slot.so ./old.so <sqlite.c >slots/$cpu-$seed.dat
+ taskset -c $cpu ./short ./main.so ./slot.so <sqlite.c >tiny/$cpu-$seed.dat
+ done
+done

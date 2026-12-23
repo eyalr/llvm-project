@@ -1,0 +1,39 @@
+set -eu
+# Usage: bash run MAIN_LD_LLD PROFILE_LD_LLD [train]
+mkdir -p base finalld quick inputs instr
+ln -sf "$(realpath "$1")" base/ld.lld
+ln -sf "$(realpath "$2")" finalld/ld.lld
+ln -sf "$(realpath "$2")" quick/ld.lld
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c' | sha256sum -c -
+for f in kernels.c src/lz4.c src/cJSON.c src/hash.c;do
+ clang -O3 -march=znver4 -emit-llvm -c "$f" -o "$(basename "$f" .c).bc"
+done
+clang -O3 -march=znver4 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c sqlite.c -o sqlite.bc
+for f in kernels lz4 cJSON hash sqlite;do
+ llc -O3 -function-sections -filetype=obj -relocation-model=pic "$f.bc" -o inputs/$f.o
+done
+if [[ ${3:-} == train ]];then
+ ln -sf ../src instr/src
+ ln -sf ../kernels.c instr/kernels.c
+ ln -sf ../sqlite.c instr/sqlite.c
+ export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+ sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+ cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+ bash link base 137 train.so
+ clang -O2 sample.c -ldl -lrt -o sample
+ taskset -c 3 ./sample ./train.so < train.in >hits
+ python3 map.py
+ bash instrument
+ python3 hybrid.py
+else
+ cp frozen.profile hybrid.profile
+fi
+clang -O2 driver.c -ldl -o driver
+clang -O2 -DNBYTES=64 driver.c -ldl -o short
+: >measured.txt
+bash third
+python3 layouts.py slots
+python3 layouts.py tiny
+python3 stress.py
+taskset -c 4 python3 cost.py
