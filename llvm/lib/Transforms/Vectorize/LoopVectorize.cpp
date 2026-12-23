@@ -129,7 +129,6 @@
 #include "llvm/IR/Use.h"
 #include "llvm/IR/User.h"
 #include "llvm/IR/Value.h"
-#include "llvm/IR/ValueHandle.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
@@ -5515,10 +5514,73 @@ LoopVectorizationPlanner::~LoopVectorizationPlanner() = default;
 
 void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 
+// When every bypass leaves fewer than 64 elements, replace the scalar
+// preheader's edge to the scalar loop with a masked reduction and a direct
+// edge to the exit. VPlan execution removes the unreachable scalar loop.
+static void planMaskedCount(VPlan &Plan, LoadInst *Load) {
+  VPBasicBlock *Tail = Plan.getScalarPreheader();
+  if (!Tail || Plan.getExitBlocks().size() != 1)
+    return;
+  VPIRBasicBlock *Exit = Plan.getExitBlocks().front();
+  if (range_size(Exit->phis()) != 1)
+    return;
+  auto &Out = cast<VPIRPhi>(*Exit->phis().begin());
+  auto *IncInst = cast<Instruction>(*(*Load->user_begin())->user_begin());
+  if (Out.getIRPhi().getIncomingValueForBlock(Load->getParent()) !=
+      *IncInst->user_begin())
+    return;
+  VPIRBasicBlock *Header = Plan.getScalarHeader();
+  VPValue *Ptr = nullptr, *Sum = nullptr;
+  for (VPRecipeBase &R : Header->phis()) {
+    auto &Phi = cast<VPIRPhi>(R);
+    if (Phi.getNumOperands() != 1)
+      return;
+    if (&Phi.getIRPhi() == Load->getPointerOperand())
+      Ptr = Phi.getOperand(0);
+    else if (Phi.getIRPhi().getType()->isIntegerTy(64))
+      Sum = Phi.getOperand(0);
+  }
+  if (!Ptr || !Sum)
+    return;
+
+  auto *Cmp = cast<ICmpInst>(*Load->user_begin());
+  VPBuilder B(Tail);
+  LLVMContext &C = Plan.getContext();
+  DebugLoc DL = Load->getDebugLoc();
+  // The trip count can have been expanded or folded by this point.
+  // Use the actual resume pointer and the invariant end instead. Since
+  // fewer than 64 bytes remain, subtraction modulo 256 is exact.
+  auto *Br = cast<CondBrInst>(Load->getParent()->getTerminator());
+  Value *End = cast<ICmpInst>(Br->getCondition())->getOperand(1);
+  Type *I8 = Type::getInt8Ty(C);
+  VPValue *Limit = B.createScalarCast(Instruction::PtrToInt,
+                                      Plan.getOrAddLiveIn(End), I8, DL);
+  VPValue *Start = B.createScalarCast(Instruction::PtrToInt, Ptr, I8, DL);
+  VPValue *Rem = B.insert(
+      new VPInstruction(Instruction::Sub, {Limit, Start},
+                        VPIRFlags::getDefaultFlags(Instruction::Sub), {}, DL,
+                        "tail.length", I8, {}, /*GeneratesSingleScalar=*/true));
+  VPValue *Mask = B.createNaryOp(VPInstruction::ActiveLaneMask,
+                                 {Plan.getConstantInt(8, 0), Rem}, DL);
+  VPValue *Bytes =
+      B.createWidenLoad(*Load, Ptr, Mask, true, Load->getAlign(), {}, DL);
+  VPValue *Matches = B.createICmp(Cmp->getPredicate(), Bytes,
+                                  Plan.getOrAddLiveIn(Cmp->getOperand(1)), DL);
+  VPValue *Inc =
+      B.createWidenCast(Instruction::ZExt, Matches, Sum->getScalarType());
+  VPValue *Result = B.insert(new VPReductionRecipe(RecurKind::Add, {}, Sum, Inc,
+                                                   Mask, RdxInLoop{}, DL));
+  for (VPRecipeBase &R : make_early_inc_range(Header->phis()))
+    R.eraseFromParent();
+  VPBlockUtils::disconnectBlocks(Tail, Header);
+  VPBlockUtils::connectBlocks(Tail, Exit);
+  Out.addIncoming(Result);
+  Tail->setName("byte.count.tail");
+}
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     ElementCount BestVF, unsigned BestUF, VPlan &BestVPlan,
     bool HasRuntimeChecks, EpilogueVectorizationKind EpilogueVecKind,
-    MutableArrayRef<VPBasicBlock *> TrackedBlocks) {
+    MutableArrayRef<VPBasicBlock *> TrackedBlocks, LoadInst *MaskedCount) {
   assert(BestVPlan.hasVF(BestVF) &&
          "Trying to execute plan with unsupported VF");
   assert(BestVPlan.hasUF(BestUF) &&
@@ -5628,6 +5690,9 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     });
     return DenseMap<const SCEV *, Value *>();
   }
+
+  if (MaskedCount)
+    planMaskedCount(BestVPlan, MaskedCount);
 
   // 0. Generate SCEV-dependent code in the entry, including TripCount, before
   // making any changes to the CFG.
@@ -7445,33 +7510,6 @@ static LoadInst *getMaskedCountLoad(Loop *L, LoopVectorizationLegality &Legal,
   return nullptr;
 }
 
-// Reuse the existing scalar resume values. Mask the comparison too, since
-// an inactive lane must never count, even when the needle is zero.
-static void emitMaskedCount(Loop *L, LoadInst *Load, ScalarEvolution &SE) {
-  SE.forgetLoop(L);
-  auto *Br = cast<CondBrInst>(L->getHeader()->getTerminator());
-  Value *End = cast<ICmpInst>(Br->getCondition())->getOperand(1);
-  auto *Cmp = cast<ICmpInst>(*Load->user_begin());
-  auto *Ext = cast<ZExtInst>(*Cmp->user_begin());
-  IRBuilder<> B(Load);
-  Value *P = Load->getPointerOperand();
-  Value *N = B.CreatePtrDiff(B.getInt8Ty(), End, P);
-  Value *Bits = B.CreateLShr(B.getInt64(-1), B.CreateSub(B.getInt64(64), N));
-  Value *Active =
-      B.CreateBitCast(Bits, FixedVectorType::get(B.getInt1Ty(), 64));
-  Value *Bytes = B.CreateMaskedLoad(FixedVectorType::get(B.getInt8Ty(), 64), P,
-                                    Load->getAlign(), Active);
-  Value *Needle = B.CreateVectorSplat(64, Cmp->getOperand(1));
-  Value *Matches = B.CreateICmp(Cmp->getPredicate(), Bytes, Needle);
-  Value *Valid = B.CreateSelect(Active, Matches,
-                                Constant::getNullValue(Active->getType()));
-  Value *Count = B.CreateUnaryIntrinsic(Intrinsic::ctpop,
-                                        B.CreateBitCast(Valid, B.getInt64Ty()));
-  Ext->replaceAllUsesWith(Count);
-  Br->setCondition(B.getTrue());
-  Br->setMetadata(LLVMContext::MD_prof, nullptr);
-  RecursivelyDeleteTriviallyDeadInstructions(Ext);
-}
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -7920,8 +7958,7 @@ bool LoopVectorizePass::processLoop(Loop *L) {
 
   VPlan &BestPlan = *BestPlanPtr;
   // Consider vectorizing the epilogue too if it's profitable.
-  // Executing the plan can delete an unreachable scalar loop.
-  WeakVH MaskedCount;
+  LoadInst *MaskedCount = nullptr;
   if (Config.getByteCountTC() == VFSelectionContext::UnknownByteCount &&
       VF.Width == ElementCount::getFixed(64) && IC == 1 &&
       VF.MinProfitableTripCount.getKnownMinValue() <= 64 &&
@@ -8008,9 +8045,9 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     if (!IsInnerLoop)
       LLVM_DEBUG(dbgs() << "Vectorizing outer loop in \"" << F->getName()
                         << "\"\n");
-    LVP.executePlan(VF.Width, IC, BestPlan, Checks.hasChecks());
-    if (MaskedCount)
-      emitMaskedCount(L, cast<LoadInst>(MaskedCount), *SE);
+    LVP.executePlan(VF.Width, IC, BestPlan, Checks.hasChecks(),
+                    LoopVectorizationPlanner::EpilogueVectorizationKind::None,
+                    {}, MaskedCount);
     ++LoopsVectorized;
   }
 

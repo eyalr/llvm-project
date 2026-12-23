@@ -251,3 +251,44 @@ exit:
   %r = phi i64 [ %sum, %out ], [ 0, %entry ]
   ret i64 %r
 }
+
+; The outer loop supplies a fresh count per chunk. The original trip count
+; may no longer be available as a VPValue after plan simplification.
+declare i64 @read_chunk(ptr)
+; ZEN-LABEL: define i64 @count_chunks(
+; ZEN: byte.count.tail:
+; ZEN: [[LEN:%[^ ]+]] = sub i8
+; ZEN: @llvm.get.active.lane.mask.v64i1.i8(i8 0, i8 [[LEN]])
+; ZEN: @llvm.masked.load.v64i8
+; ZEN: @llvm.ctpop.i64
+; ZEN: ret i64
+define i64 @count_chunks(ptr %p) {
+entry:
+  %first = call i64 @read_chunk(ptr %p)
+  %empty = icmp eq i64 %first, 0
+  br i1 %empty, label %done, label %outer
+outer:
+  %n = phi i64 [ %first, %entry ], [ %more, %latch ]
+  %total = phi i64 [ 0, %entry ], [ %new, %latch ]
+  %end = getelementptr inbounds i8, ptr %p, i64 %n
+  br label %loop
+loop:
+  %s = phi i64 [ 0, %outer ], [ %add, %loop ]
+  %ptr = phi ptr [ %p, %outer ], [ %next, %loop ]
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, 10
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = getelementptr inbounds i8, ptr %ptr, i64 1
+  %last = icmp eq ptr %next, %end
+  br i1 %last, label %latch, label %loop
+latch:
+  %sum = phi i64 [ %add, %loop ]
+  %new = add i64 %sum, %total
+  %more = call i64 @read_chunk(ptr %p)
+  %stop = icmp eq i64 %more, 0
+  br i1 %stop, label %done, label %outer
+done:
+  %r = phi i64 [ 0, %entry ], [ %new, %latch ]
+  ret i64 %r
+}

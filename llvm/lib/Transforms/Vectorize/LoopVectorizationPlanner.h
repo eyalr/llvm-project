@@ -1031,7 +1031,8 @@ public:
               bool HasRuntimeChecks,
               EpilogueVectorizationKind EpilogueVecKind =
                   EpilogueVectorizationKind::None,
-              MutableArrayRef<VPBasicBlock *> TrackedBlocks = {});
+              MutableArrayRef<VPBasicBlock *> TrackedBlocks = {},
+              LoadInst *MaskedCount = nullptr);
 
 #if !defined(NDEBUG) || defined(LLVM_ENABLE_DUMP)
   void printPlans(raw_ostream &O);
