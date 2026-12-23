@@ -25,6 +25,8 @@
 #include "llvm/ADT/RadixTree.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
@@ -35,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 
 using namespace llvm;
@@ -1330,6 +1333,97 @@ static void exchange(MutableArrayRef<InputSection *> rest, uint64_t pos) {
     std::swap(rest[0], rest[1]);
 }
 
+static cl::opt<std::string> paddingProfile(
+    "x86-padding-profile", cl::Hidden,
+    cl::desc("Guide ELF gap and equal-size slot exchanges with loop "
+             "samples"));
+
+// Each profile row is: section-name size total-hits loop-offset loop-hits.
+// A zero offset protects a sampled section without requesting a move.
+// Offsets and sizes refer to the same input objects used for the final link.
+namespace {
+struct LoopSample {
+  uint64_t size;
+  uint64_t hits;
+  uint64_t offset;
+  uint64_t loopHits;
+};
+using Samples = llvm::StringMap<LoopSample>;
+} // namespace
+
+static void loadSamples(Ctx &ctx, Samples &out) {
+  auto file = readFile(ctx, paddingProfile);
+  if (!file)
+    return;
+  for (StringRef line : llvm::split(file->getBuffer(), '\n')) {
+    line = line.trim();
+    if (line.empty() || line.starts_with("#"))
+      continue;
+    auto [key, fields] = line.split(' ');
+    LoopSample row;
+    if (key.empty() || fields.consumeInteger(10, row.size) ||
+        !fields.consume_front(" ") || fields.consumeInteger(10, row.hits) ||
+        !fields.consume_front(" ") || fields.consumeInteger(10, row.offset) ||
+        !fields.consume_front(" ") || fields.getAsInteger(10, row.loopHits) ||
+        !row.size || !row.hits || row.loopHits > row.hits ||
+        row.offset >= row.size || row.offset % 16 ||
+        !out.try_emplace(key, row).second) {
+      Err(ctx) << "invalid x86 padding profile record: " << line;
+      return;
+    }
+  }
+}
+
+static bool hotSplit(const InputSection &s, uint64_t pos, const LoopSample &p) {
+  // Require at least a tenth of this function's samples in the loop.
+  if (p.size != s.getSize() || !p.offset || p.loopHits < 16 ||
+      p.loopHits <= (p.hits - 1) / 10 || ((pos + p.offset) & 63) != 48)
+    return false;
+  auto bytes = s.content().drop_front(p.offset);
+  for (size_t len = 17; len <= 32 && len <= bytes.size(); ++len)
+    if ((bytes[len - 2] & 0xf0) == 0x70 && bytes[len - 1] == 256 - len)
+      return true;
+  return false;
+}
+
+// Swapping two slots with the same rounded capacity preserves both
+// successor addresses. Never move a second sampled function. Leave the
+// last section in place since it may have no trailing alignment padding.
+static void exchangeSlots(MutableArrayRef<InputSection *> sections,
+                          uint64_t addr, const Samples &samples) {
+  auto eligible = [&](size_t i) {
+    return i + 1 < sections.size() && movableText(*sections[i]) &&
+           sections[i + 1]->kind() == InputSection::Regular &&
+           sections[i + 1]->addralign() >= 16;
+  };
+  for (size_t i = 0; i < sections.size(); ++i) {
+    if (!eligible(i))
+      continue;
+    InputSection *hot = sections[i];
+    auto it = samples.find(hot->name());
+    if (it == samples.end() ||
+        !hotSplit(*hot, addr + hot->outSecOff, it->second))
+      continue;
+    auto trySlot = [&](size_t j) {
+      if (!eligible(j))
+        return false;
+      InputSection *cold = sections[j];
+      if (alignTo(cold->getSize(), 16) != alignTo(hot->getSize(), 16) ||
+          (cold->outSecOff & 63) == (hot->outSecOff & 63) ||
+          samples.count(cold->name()))
+        return false;
+      std::swap(hot->outSecOff, cold->outSecOff);
+      std::swap(sections[i], sections[j]);
+      return true;
+    };
+    // Bound the search and prefer the nearest available slot.
+    for (size_t d = 1; d <= 64; ++d)
+      if ((i >= d && trySlot(i - d)) ||
+          (i + d < sections.size() && trySlot(i + d)))
+        break;
+  }
+}
+
 // Assign addresses to an output section and offsets to its input sections and
 // symbol assignments. Return true if the output section's address has changed.
 bool LinkerScript::assignOffsets(OutputSection *sec) {
@@ -1441,13 +1535,26 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
                 ctx.arg.callGraphProfile.empty() &&
                 ctx.arg.sortSection == SortSectionPolicy::Default &&
                 sec->name == ".text";
+    bool guided = tune && !paddingProfile.empty();
+    std::optional<Samples> samples;
+    if (guided)
+      loadSamples(ctx, samples.emplace());
     for (auto [idx, slot] : llvm::enumerate(sections)) {
       unsigned extra = 0;
       if (tune) {
         auto rest = MutableArrayRef<InputSection *>(sections).drop_front(idx);
-        if (exchangeNeighbors)
-          exchange(rest, dot);
-        extra = redistribute(rest, dot);
+        if (!guided) {
+          if (exchangeNeighbors)
+            exchange(rest, dot);
+          extra = redistribute(rest, dot);
+        } else if (rest.size() >= 2 &&
+                   rest[1]->kind() == InputSection::Regular &&
+                   rest[1]->addralign() > 16 && movableText(*slot)) {
+          auto it = samples->find(slot->name());
+          if (it != samples->end() &&
+              hotSplit(*slot, alignTo(dot, 16), it->second))
+            extra = redistribute(rest, dot);
+        }
       }
       InputSection *isec = slot;
       assert(isec->getParent() == sec);
@@ -1467,6 +1574,8 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
       // .foo { *(.aaa) a = SIZEOF(.foo); *(.bbb) }
       expandOutputSection(dot - pos);
     }
+    if (samples && !samples->empty())
+      exchangeSlots(sections, sec->addr, *samples);
   }
 
   // If .relro_padding is present, round up the end to a common-page-size
