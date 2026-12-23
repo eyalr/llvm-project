@@ -1,0 +1,47 @@
+set -euo pipefail
+ln -sf "$(realpath "$1")" control
+ln -sf "$(realpath "$2")" candidate
+ld=$(realpath -s "$3")
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p w/{main,candidate} instr results inputs
+cp sqlite3.h w/
+curl -fsSL https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.4/test/speedtest1.c -o w/speedtest1.c
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+ln -sf "$(realpath "$4")" previous
+mkdir -p w/old
+for m in kernels cJSON lz4 sqlite hash;do
+ cp "$m.bc" inputs/
+ for v in control candidate previous;do
+  case $v in control) d=main;; previous) d=old;; *) d=candidate;; esac
+  ./$v -O3 -function-sections -relocation-model=pic -filetype=obj inputs/$m.bc -o w/$d/$m.o
+ done
+done
+bash links "$ld" candidate >results/size
+bash links2 "$ld" candidate >>results/size
+bash links "$ld" old >/dev/null
+bash links2 "$ld" old >/dev/null
+while read -r s rest;do ln -sf "old-$s-new.so" "w/candidate-$s-old.so";done <results/size
+python3 verify.py >results/verify.txt
+bash balance hold 6 & a=$!
+bash balance lookup 1 & b=$!
+taskset -c 4 python3 speed.py candidate >results/speed.txt & c=$!
+bash run candidate 2
+python3 validation.py candidate >results/mixed.txt
+wait "$a";wait "$b";wait "$c"
+python3 paired.py small
+python3 paired.py large
+python3 isolated.py
+bash trace >results/calls.txt
+python3 summarize.py >results/summary.txt
+llvm-mca -mcpu=znver4 -instruction-tables seq.s >results/model.txt
+sed 's/, !nontemporal !42//' ../llvm/test/CodeGen/X86/hot-byte-pair.ll | ./candidate -mtriple=x86_64-linux -mcpu=znver4 -verify-machineinstrs -filetype=obj -o w/test.o
+clang -O2 exhaustive.c w/test.o -o w/test
+w/test

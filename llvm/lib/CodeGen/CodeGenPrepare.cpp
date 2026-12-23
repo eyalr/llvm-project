@@ -39,6 +39,7 @@
 #include "llvm/CodeGen/BasicBlockSectionsProfileReader.h"
 #include "llvm/CodeGen/ISDOpcodes.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetLowering.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
@@ -99,6 +100,7 @@
 #include "llvm/Transforms/Utils/SimplifyLibCalls.h"
 #include "llvm/Transforms/Utils/SizeOpts.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <iterator>
@@ -8856,6 +8858,105 @@ static bool strengthReduceVectorPhiUsers(PHINode *Phi, LoopInfo *LI) {
   return true;
 }
 
+// Model the critical path to a dependent address. Keep this restricted to
+// masks available on entry: a local mask load may hide the saved latency.
+// The sole address consumer bounds temporary live ranges. Budget a full
+// zero extension even when lowering can use the mask to clear the high bits.
+static bool preferHotBytePair(Instruction &I, const TargetSubtargetInfo &ST) {
+  if (!I.hasOneUse())
+    return false;
+  auto *And = dyn_cast<BinaryOperator>(*I.user_begin());
+  if (!And || And->getOpcode() != Instruction::And || !And->hasOneUse() ||
+      !isa<GetElementPtrInst>(*And->user_begin()))
+    return false;
+  auto *Mask = dyn_cast<ZExtInst>(And->getOperand(And->getOperand(0) == &I));
+  if (!Mask || !Mask->getSrcTy()->isIntegerTy(16) ||
+      Mask->getParent() == I.getParent())
+    return false;
+
+  const auto &SM = ST.getSchedModel();
+  if (!SM.hasInstrSchedModel())
+    return false;
+  const TargetInstrInfo &TII = *ST.getInstrInfo();
+  // The generic pass cannot include X86GenInstrInfo.inc. Resolve once for
+  // x86-64, and query scheduling costs per subtarget.
+  enum { Byte, Shift, Or, Swap, Extend, Count };
+  static const auto Opcodes = [&] {
+    std::array<unsigned, Count> Ops{};
+    constexpr StringLiteral Names[] = {"MOVZX32rm8", "SHL32ri", "OR32rr",
+                                       "MOVBE16rm", "MOVZX32rr16"};
+    for (unsigned Op = 1; Op < TII.getNumOpcodes(); ++Op)
+      for (unsigned N = 0; N < Count; ++N)
+        if (TII.getName(Op) == Names[N])
+          Ops[N] = Op;
+    return Ops;
+  }();
+  int Lat[Count], UOps[Count];
+  for (unsigned N = 0; N < Count; ++N) {
+    if (!Opcodes[N])
+      return false;
+    unsigned SC = TII.get(Opcodes[N]).getSchedClass();
+    if (!SC)
+      return false;
+    const auto *Desc = SM.getSchedClassDesc(SC);
+    if (!Desc->isValid() || Desc->isVariant() || !Desc->NumMicroOps)
+      return false;
+    Lat[N] = SM.computeInstrLatency(ST, *Desc);
+    UOps[N] = Desc->NumMicroOps;
+    if (Lat[N] <= 0)
+      return false;
+  }
+  return Lat[Swap] + Lat[Extend] < Lat[Byte] + Lat[Shift] + Lat[Or] &&
+         UOps[Swap] + UOps[Extend] < 2 * UOps[Byte] + UOps[Shift] + UOps[Or];
+}
+
+// Select a swapped halfword load in hot code before lowering obscures
+// adjacent addresses. Two byte loads feeding a wider masked index can
+// otherwise survive all the way through instruction selection.
+static LoadInst *matchHotBytePair(Instruction &I, ProfileSummaryInfo *PSI,
+                                  BlockFrequencyInfo *BFI,
+                                  const TargetLowering &TLI,
+                                  const TargetSubtargetInfo &ST) {
+  Value *High, *Low;
+  if (!match(&I, m_c_Or(m_OneUse(m_Shl(m_OneUse(m_ZExt(m_Value(High))),
+                                       m_SpecificInt(8))),
+                        m_OneUse(m_ZExt(m_Value(Low))))))
+    return nullptr;
+
+  auto *A = dyn_cast<LoadInst>(High);
+  auto *B = dyn_cast<LoadInst>(Low);
+  if (!A || !B || !A->getType()->isIntegerTy(8) ||
+      !B->getType()->isIntegerTy(8) || !A->isSimple() || !B->isSimple() ||
+      !A->hasOneUse() || !B->hasOneUse() || A->getPointerAddressSpace() ||
+      A->getParent() != I.getParent() || B->getParent() != I.getParent() ||
+      A->getMetadata(LLVMContext::MD_nontemporal) ||
+      B->getMetadata(LLVMContext::MD_nontemporal))
+    return nullptr;
+
+  auto *GEP = dyn_cast<GetElementPtrInst>(B->getPointerOperand());
+  if (!GEP || !GEP->getSourceElementType()->isIntegerTy(8) ||
+      GEP->getNumIndices() != 1 ||
+      GEP->getPointerOperand() != A->getPointerOperand() ||
+      GEP->getOperand(1)->getType()->isIntegerTy(1) ||
+      !match(GEP->getOperand(1), m_One()) || !A->comesBefore(B))
+    return nullptr;
+
+  // Do not move the second access across a memory operation, call or
+  // control transfer. Bound the search to a short local sequence.
+  unsigned Budget = 6;
+  for (Instruction *J = A->getNextNode(); J != B; J = J->getNextNode())
+    if (!Budget-- || !isa<ZExtInst, GetElementPtrInst, BinaryOperator>(J))
+      return nullptr;
+
+  if (!TLI.isOperationLegal(ISD::BSWAP, MVT::i16) ||
+      !TLI.isLoadLegal(MVT::i16, MVT::i16, A->getAlign(), 0,
+                       ISD::NON_EXTLOAD) ||
+      TLI.getTargetMachine().getTargetTriple().getArch() != Triple::x86_64 ||
+      !PSI->isHotBlock(I.getParent(), BFI) || !preferHotBytePair(I, ST))
+    return nullptr;
+  return A;
+}
+
 bool CodeGenPrepare::optimizeInst(Instruction *I, ModifyDT &ModifiedDT) {
   bool AnyChange = false;
   AnyChange = fixupDbgVariableRecordsOnInst(*I);
@@ -8864,6 +8965,24 @@ bool CodeGenPrepare::optimizeInst(Instruction *I, ModifyDT &ModifiedDT) {
   // stepping on each other's toes.
   if (InsertedInsts.count(I))
     return AnyChange;
+
+  if (I->getOpcode() == Instruction::Or && PSI && BFI &&
+      PSI->hasProfileSummary() &&
+      (I->getType()->isIntegerTy(32) || I->getType()->isIntegerTy(64))) {
+    if (auto *Hi = matchHotBytePair(*I, PSI, BFI, *TLI, *SubtargetInfo)) {
+      IRBuilder<> B(Hi);
+      // Drop byte-specific alias and range metadata on the wider load.
+      auto *Word = B.CreateAlignedLoad(B.getInt16Ty(), Hi->getPointerOperand(),
+                                       Hi->getAlign());
+      auto *Swap = B.CreateUnaryIntrinsic(Intrinsic::bswap, Word);
+      replaceAllUsesWith(I, B.CreateZExt(Swap, I->getType()), FreshBBs,
+                         IsHugeFunc);
+      RecursivelyDeleteTriviallyDeadInstructions(
+          I, TLInfo, nullptr,
+          [&](Value *V) { removeAllAssertingVHReferences(V); });
+      return true;
+    }
+  }
 
   // TODO: Move into the switch on opcode below here.
   if (PHINode *P = dyn_cast<PHINode>(I)) {

@@ -1,0 +1,27 @@
+set -eu
+# Line numbers are for the hash-checked 3.50.4 amalgamation.
+sed '77293i unsigned long table_calls, index_calls;
+77298a ++table_calls;
+77529a ++index_calls;' sqlite.c >w/count.c
+clang -O0 -fPIC -shared -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION w/count.c -lm -o w/count.so
+for k in lookup hold;do
+ sed '/^int main(/,$d' "$k.c" >w/count-$k.c
+ cat >>w/count-$k.c <<'END'
+int main(void) {
+ Lib l;
+ init(&l,"./w/count.so");
+ void *h=dlopen("./w/count.so",RTLD_NOW);
+ unsigned long *table=dlsym(h,"table_calls"),*index=dlsym(h,"index_calls");
+ assert(table && index);
+ for (int i=0;i<3;++i) {
+   *table=*index=0;
+   unsigned long long sum=bench(&l,i,132);
+   printf("%d %lu %lu %llu\n",i,*table,*index,sum);
+   if(i==1) assert(*table==0);
+ }
+}
+END
+ clang -O2 w/count-$k.c -ldl -o w/count-$k
+ echo "$k operation table_calls index_calls checksum"
+ w/count-$k
+done
