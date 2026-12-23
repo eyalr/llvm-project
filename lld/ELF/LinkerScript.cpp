@@ -25,6 +25,7 @@
 #include "llvm/ADT/RadixTree.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -1266,6 +1267,139 @@ static OutputSection *findFirstSection(Ctx &ctx, PhdrEntry *load) {
   return nullptr;
 }
 
+static cl::opt<bool> useLoopHints(
+    "x86-use-loop-hints", cl::Hidden, cl::init(true),
+    cl::desc(
+        "Reorder small x86-64 function sections to avoid split short loops"));
+
+static bool compactText(const InputSection &s) {
+  return s.kind() == InputSection::Regular && s.type == SHT_PROGBITS &&
+         s.flags == (SHF_ALLOC | SHF_EXECINSTR) &&
+         s.name().starts_with(".text.") && s.addralign() == 16 && s.getSize() &&
+         s.getSize() <= 256 && s.dependentSections().empty();
+}
+
+struct LoopMasks {
+  unsigned avoid = 0;
+  unsigned active = 0;
+};
+
+using HintMap = DenseMap<const InputSection *, LoopMasks>;
+
+// The object writer emits one excluded table immediately before the symbol
+// table and optional extended index table. Bound the probe on untagged
+// inputs. Tools that reorder section headers may invalidate these hints.
+static HintMap readLoopHints(Ctx &ctx) {
+  HintMap hints;
+  for (ELFFileBase *file : ctx.objectFiles) {
+    auto inputs = file->getSections();
+    auto headers = file->getELFShdrs();
+    for (const auto &h : llvm::reverse(
+             headers.take_back(std::min<size_t>(headers.size(), 3)))) {
+      if (h.sh_flags != SHF_EXCLUDE || h.sh_type != SHT_PROGBITS ||
+          h.sh_size % 8)
+        continue;
+      auto strings = llvm::expectedToOptional(file->getSectionStringTable());
+      if (!strings || llvm::expectedToOptional(file->getSectionName(
+                          h, *strings)) != StringRef(".llvm.loop.hints.v1"))
+        continue;
+      auto data = llvm::expectedToOptional(file->getSectionContents(h));
+      if (!data)
+        break;
+      for (auto bytes = *data; !bytes.empty(); bytes = bytes.drop_front(8)) {
+        uint32_t index = read32le(bytes.data());
+        unsigned size = bytes[4] + 1, start = bytes[5], length = bytes[6];
+        if (index >= inputs.size() || index >= headers.size() ||
+            !inputs[index] || inputs[index] == ctx.discardedSec ||
+            headers[index].sh_size != size || start % 16 || length < 17 ||
+            length > 32 || start + length > size || bytes[7] > 1)
+          continue;
+        unsigned bit = 1u << ((48 - start % 64) / 16);
+        auto &mask = hints[inputs[index]];
+        mask.avoid |= bit;
+        if (bytes[7])
+          mask.active |= bit;
+      }
+      break;
+    }
+  }
+  return hints;
+}
+
+// Use the offsets already assigned by the ordinary layout pass. Equal
+// 16-byte slot widths and aligned successors preserve every other offset.
+static void exchangeCompactLoops(MutableArrayRef<InputSection *> sections,
+                                 const OutputSection &output,
+                                 const HintMap &hints) {
+  uint64_t base = output.addr;
+  auto eligible = [&](size_t i) {
+    auto *next = sections[i + 1];
+    return compactText(*sections[i]) && next->kind() == InputSection::Regular &&
+           next->addralign() >= 16;
+  };
+  auto bit = [&](const InputSection *s) {
+    return 1u << (((base + s->outSecOff) % 64) / 16);
+  };
+  // Only look up sections with a split active loop. Input offsets are
+  // monotone in a default .text description. Sort indices to make donor
+  // selection independent of the hash table's iteration order.
+  SmallVector<size_t, 8> pending;
+  for (auto [target, mask] : hints) {
+    if (!mask.active || target->kind() != InputSection::Regular ||
+        target->getParent() != &output || !(mask.active & bit(target)))
+      continue;
+    auto it = llvm::lower_bound(sections, target->outSecOff,
+                                [](const InputSection *s, uint64_t offset) {
+                                  return s->outSecOff < offset;
+                                });
+    // Zero-size inputs may have the same offset.
+    while (it != sections.end() && (*it)->outSecOff == target->outSecOff) {
+      if (*it == target) {
+        if (it + 1 != sections.end())
+          pending.push_back(it - sections.begin());
+        break;
+      }
+      ++it;
+    }
+  }
+  llvm::sort(pending);
+  for (size_t i : pending) {
+    auto *s = sections[i];
+    auto mask = hints.lookup(s);
+    if (!mask.active || !eligible(i) || !(mask.active & bit(s)))
+      continue;
+    size_t best = i;
+    uint64_t distance = 131073;
+    auto check = [&](size_t j) {
+      if (!eligible(j))
+        return true;
+      auto *other = sections[j];
+      uint64_t d = std::max(s->outSecOff, other->outSecOff) -
+                   std::min(s->outSecOff, other->outSecOff);
+      if (d >= distance)
+        return false;
+      if (alignToPowerOf2(s->getSize(), 16) ==
+              alignToPowerOf2(other->getSize(), 16) &&
+          !(mask.avoid & bit(other)) && !(hints.lookup(other).avoid & bit(s))) {
+        best = j;
+        distance = d;
+        return false;
+      }
+      return true;
+    };
+    for (size_t j = i; j && i - j < 256;)
+      if (!check(--j))
+        break;
+    for (size_t j = i + 1; j + 1 < sections.size() && j - i <= 256; ++j)
+      if (!check(j))
+        break;
+    if (best != i) {
+      std::swap(sections[i]->outSecOff, sections[best]->outSecOff);
+      std::swap(sections[i], sections[best]);
+    }
+  }
+}
+
 // Assign addresses to an output section and offsets to its input sections and
 // symbol assignments. Return true if the output section's address has changed.
 bool LinkerScript::assignOffsets(OutputSection *sec) {
@@ -1343,6 +1477,13 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
   if (sec->firstInOverlay)
     state->overlaySize = 0;
 
+  HintMap hints;
+  if (useLoopHints && ctx.arg.emachine == EM_X86_64 && !ctx.arg.relocatable &&
+      !hasSectionsCommand && ctx.arg.symbolOrderingFile.empty() &&
+      ctx.arg.sortSection == SortSectionPolicy::Default &&
+      sec->name == ".text") {
+    hints = readLoopHints(ctx);
+  }
   bool synthesizeAlign =
       ctx.arg.relocatable && ctx.arg.relax && (sec->flags & SHF_EXECINSTR) &&
       (ctx.arg.emachine == EM_LOONGARCH || ctx.arg.emachine == EM_RISCV);
@@ -1388,6 +1529,8 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
       // .foo { *(.aaa) a = SIZEOF(.foo); *(.bbb) }
       expandOutputSection(dot - pos);
     }
+    if (!hints.empty())
+      exchangeCompactLoops(sections, *sec, hints);
   }
 
   // If .relro_padding is present, round up the end to a common-page-size

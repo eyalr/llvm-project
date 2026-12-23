@@ -93,6 +93,7 @@
 #include "llvm/IR/Value.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCAssembler.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCDirectives.h"
 #include "llvm/MC/MCExpr.h"
@@ -101,6 +102,7 @@
 #include "llvm/MC/MCSection.h"
 #include "llvm/MC/MCSectionCOFF.h"
 #include "llvm/MC/MCSectionELF.h"
+#include "llvm/MC/MCELFObjectWriter.h"
 #include "llvm/MC/MCSectionMachO.h"
 #include "llvm/MC/MCSectionXCOFF.h"
 #include "llvm/MC/MCStreamer.h"
@@ -2103,6 +2105,10 @@ void AsmPrinter::emitDanglingPrefetchTargets() {
   }
 }
 
+static cl::opt<bool> EmitLoopHints(
+    "x86-emit-loop-hints", cl::Hidden,
+    cl::desc("Emit ELF placement hints for short single-block loops"));
+
 /// EmitFunctionBody - This method emits the body and trailer for a
 /// function.
 void AsmPrinter::emitFunctionBody() {
@@ -2158,10 +2164,24 @@ void AsmPrinter::emitFunctionBody() {
   // beginning of the function.
   emitDanglingPrefetchTargets();
 
+  ELFObjectWriter *HintWriter = nullptr;
+  if (EmitLoopHints && TM.getTargetTriple().getArch() == Triple::x86_64 &&
+      TM.getTargetTriple().isOSBinFormatELF() && TM.getFunctionSections() &&
+      !MF->getFunction().hasComdat() &&
+      MF->getSection()->getName().starts_with(".text."))
+    if (auto *Asm = OutStreamer->getAssemblerPtr())
+      HintWriter = static_cast<ELFObjectWriter *>(&Asm->getWriter());
+
   const auto &MFPrefetchTargets = MF->getPrefetchTargets();
   for (auto &MBB : *MF) {
     // Print a label for the basic block.
     emitBasicBlockStart(MBB);
+    MCSymbol *LoopBegin = nullptr;
+    if (HintWriter && MBB.isSuccessor(&MBB) &&
+        OutStreamer->getCurrentSectionOnly() == MF->getSection()) {
+      LoopBegin = OutContext.createTempSymbol();
+      OutStreamer->emitLabel(LoopBegin);
+    }
     DenseMap<StringRef, unsigned> MnemonicCounts;
 
     const SmallVector<unsigned> *PrefetchTargets = nullptr;
@@ -2308,6 +2328,17 @@ void AsmPrinter::emitFunctionBody() {
       default:
         emitInstruction(&MI);
 
+        if (LoopBegin && MI.isConditionalBranch() && MI.getNumOperands() &&
+            MI.getOperand(0).isMBB() && MI.getOperand(0).getMBB() == &MBB &&
+            OutStreamer->getCurrentSectionOnly() == MF->getSection()) {
+          auto *End = OutContext.createTempSymbol();
+          OutStreamer->emitLabel(End);
+          auto Count = GetMBFI(*MF)->getBlockProfileCount(&MBB);
+          // A zero-count loop can veto a move but never initiates one.
+          HintWriter->LoopHints.push_back(
+              {LoopBegin, End, Count.value_or(1) != 0});
+          LoopBegin = nullptr;
+        }
         auto CountInstruction = [&](const MachineInstr &MI) {
           // Skip Meta instructions inside bundles.
           if (MI.isMetaInstruction())
@@ -2528,6 +2559,7 @@ void AsmPrinter::emitFunctionBody() {
 
   // Emit target-specific gunk after the function body.
   emitFunctionBodyEnd();
+
 
   // Tail-pad functions that want it.
   if (F.hasFnAttribute("tail-pad-to-size")) {

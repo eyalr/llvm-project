@@ -1087,6 +1087,30 @@ uint64_t ELFWriter::writeObject() {
       addToSectionTable(AddrsigSection);
     }
 
+    // Store only eligible loops. The ordinal refers to this relocatable
+    // object alone. An excluded table needs neither symbols nor relocations.
+    if (!OWriter.LoopHints.empty()) {
+      uint64_t Start = W.OS.tell();
+      for (auto H : OWriter.LoopHints) {
+        const MCSection &Sec = H.Begin->getSection();
+        uint64_t Size = Asm.getSectionAddressSize(Sec);
+        if (Size > 256 || Sec.getAlign() != Align(16))
+          continue;
+        uint64_t Begin = Asm.getSymbolOffset(*H.Begin);
+        uint64_t Length = Asm.getSymbolOffset(*H.End) - Begin;
+        if (Begin % 16 || Length < 17 || Length > 32 || Begin + Length > Size)
+          continue;
+        W.write<uint32_t>(Sec.getOrdinal());
+        W.OS << char(Size - 1) << char(Begin) << char(Length) << char(H.Active);
+      }
+      if (Start != W.OS.tell()) {
+        auto *Hints = Ctx.getELFSection(".llvm.loop.hints.v1",
+                                        ELF::SHT_PROGBITS, ELF::SHF_EXCLUDE);
+        addToSectionTable(Hints);
+        Hints->setOffsets(Start, W.OS.tell());
+      }
+    }
+
     // Compute symbol table information.
     computeSymbolTable(RevGroupMap);
 
@@ -1164,6 +1188,7 @@ void ELFObjectWriter::reset() {
   Renames.clear();
   Weakrefs.clear();
   Symvers.clear();
+  LoopHints.clear();
   SeenGnuAbi = false;
   MCObjectWriter::reset();
 }

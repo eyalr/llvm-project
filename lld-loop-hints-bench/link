@@ -1,0 +1,18 @@
+set -eu
+base=$(realpath "$1")
+patch=$(realpath "$2")
+original=$3
+candidate=$4
+seed=$5
+for v in main new off;do
+ dir=$original;args=(--ld-path="$base")
+ if [[ $v != main ]];then dir=$candidate;args=(--ld-path="$patch");fi
+ if [[ $v == off ]];then args+=(-Wl,-mllvm,-x86-use-loop-hints=false);fi
+ if [[ $seed != 0 ]];then args+=(-Wl,--shuffle-sections=.text.*=$seed);fi
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs "${args[@]}" w/$dir/{kernels,lz4,cJSON,hash,sqlite}.o -lm -o w/$original-$seed-$v.so
+done
+function sz() { echo $(size -A "$1" |awk '$1==".text"{print $2}') $(stat -c%s "$1"); }
+p=w/$original-$seed
+cmp $p-main.so $p-off.so
+echo "$original $seed $(sz $p-main.so) $(sz $p-new.so) $(cmp -s $p-main.so $p-new.so && echo equal || echo changed)"
+test "$(sz $p-main.so)" = "$(sz $p-new.so)"

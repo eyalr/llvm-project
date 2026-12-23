@@ -163,6 +163,14 @@ public:
   };
   SmallVector<Symver, 0> Symvers;
 
+  // Temporary labels for placement hints. Only the object writer knows the
+  // final offsets and section indices after relaxation.
+  struct LoopHint {
+    const MCSymbol *Begin, *End;
+    bool Active;
+  };
+  SmallVector<LoopHint, 0> LoopHints;
+
   ELFObjectWriter(std::unique_ptr<MCELFObjectTargetWriter> MOTW,
                   raw_pwrite_stream &OS, bool IsLittleEndian);
   ELFObjectWriter(std::unique_ptr<MCELFObjectTargetWriter> MOTW,
