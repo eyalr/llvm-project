@@ -1164,6 +1164,7 @@ void ELFObjectWriter::reset() {
   Renames.clear();
   Weakrefs.clear();
   Symvers.clear();
+  LoopHints.clear();
   SeenGnuAbi = false;
   MCObjectWriter::reset();
 }

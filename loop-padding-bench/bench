@@ -1,0 +1,5 @@
+set -eu
+bash run - - main - 2 & pid=$!
+bash run - - plain - 6
+wait $pid
+for v in main plain;do python3 validation.py $v >results/$v.txt;done

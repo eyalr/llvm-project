@@ -93,8 +93,10 @@
 #include "llvm/IR/Value.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/MC/MCAsmInfo.h"
+#include "llvm/MC/MCAssembler.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCDirectives.h"
+#include "llvm/MC/MCELFObjectWriter.h"
 #include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCSchedule.h"
@@ -2158,10 +2160,28 @@ void AsmPrinter::emitFunctionBody() {
   // beginning of the function.
   emitDanglingPrefetchTargets();
 
+  ELFObjectWriter *HintWriter = nullptr;
+  if (ELFObjectWriter::useLoopLayout() &&
+      TM.getTargetTriple().getArch() == Triple::x86_64 &&
+      TM.getTargetTriple().isOSBinFormatELF() && TM.getFunctionSections() &&
+      !MF->getFunction().hasComdat() && !MF->getFunction().getSubprogram() &&
+      !MF->hasInlineAsm() && MF->getSection()->getName().starts_with(".text."))
+    if (auto *Asm = OutStreamer->getAssemblerPtr())
+      HintWriter = static_cast<ELFObjectWriter *>(&Asm->getWriter());
+
   const auto &MFPrefetchTargets = MF->getPrefetchTargets();
   for (auto &MBB : *MF) {
     // Print a label for the basic block.
+    MCFragment *Pad = HintWriter ? OutStreamer->getCurrentFragment() : nullptr;
     emitBasicBlockStart(MBB);
+    MCSymbol *LoopBegin = nullptr;
+    if (Pad && MBB.isSuccessor(&MBB) && MBB.getAlignment() == Align(16) &&
+        !MBB.hasAddressTaken() && !MBB.isEHPad() &&
+        !MBB.isInlineAsmBrIndirectTarget() &&
+        OutStreamer->getCurrentSectionOnly() == MF->getSection()) {
+      LoopBegin = OutContext.createTempSymbol();
+      OutStreamer->emitLabel(LoopBegin);
+    }
     DenseMap<StringRef, unsigned> MnemonicCounts;
 
     const SmallVector<unsigned> *PrefetchTargets = nullptr;
@@ -2308,6 +2328,20 @@ void AsmPrinter::emitFunctionBody() {
       default:
         emitInstruction(&MI);
 
+        if (LoopBegin && MI.isConditionalBranch() && MI.getNumOperands() &&
+            MI.getOperand(0).isMBB() && MI.getOperand(0).getMBB() == &MBB &&
+            OutStreamer->getCurrentSectionOnly() == MF->getSection()) {
+          auto *End = OutContext.createTempSymbol();
+          OutStreamer->emitLabel(End);
+          auto Count = GetMBFI(*MF)->getBlockProfileCount(&MBB);
+          if (Count.value_or(1)) {
+            // This zero-byte fragment can receive the preceding alignment
+            // NOPs after relaxation. The loop backedge never executes them.
+            OutStreamer->emitCodeAlignment(Align(1), *STI);
+            HintWriter->LoopHints.push_back({Pad, LoopBegin, End});
+          }
+          LoopBegin = nullptr;
+        }
         auto CountInstruction = [&](const MachineInstr &MI) {
           // Skip Meta instructions inside bundles.
           if (MI.isMetaInstruction())

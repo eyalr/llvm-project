@@ -1,0 +1,52 @@
+--- a/llvm/lib/MC/MCAssembler.cpp
++++ b/llvm/lib/MC/MCAssembler.cpp
+@@ -766,10 +766,10 @@
+           After->getKind() != MCFragment::FT_Align ||
+           After->getAlignment() != Align(1) || After->getSize() ||
+           Body->getVarSize() != 2 || Body->getSize() <= 16 ||
+-          Body->getSize() > 32)
++          Body->getSize() > 127)
+         continue;
+       unsigned Start = (It->second + Body->Offset) % 64;
+-      if (Start != 48)
++      if (Start == 0)
+         continue;
+       MCFragment *Before = H.Padding;
+       if (Before->getNext() != Body ||
+@@ -777,7 +777,9 @@
+           !Before->hasAlignEmitNops() || Before->getAlignment() != Align(16))
+         continue;
+       unsigned Pad = Before->getVarSize();
+-      if (Pad < Body->getSize() - 16)
++      if (!Pad || Pad > Start ||
++          (Start + Body->getSize() - 1) / 64 ==
++              (Start + Body->getSize() - 1 - Pad) / 64)
+         continue;
+       // The backedge ends the fragment. Shift the entire body and both
+       // its labels. No offset outside this interval can change.
+--- a/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp
++++ b/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp
+@@ -2160,12 +2160,22 @@
+   // beginning of the function.
+   emitDanglingPrefetchTargets();
+ 
++  auto HasAsmText = [&] {
++    return MF->hasInlineAsm() &&
++           llvm::any_of(*MF, [](const MachineBasicBlock &BB) {
++             return llvm::any_of(BB, [](const MachineInstr &MI) {
++               return MI.isInlineAsm() &&
++                      (MI.getOpcode() != TargetOpcode::INLINEASM ||
++                       *MI.getOperand(0).getSymbolName());
++             });
++           });
++  };
+   ELFObjectWriter *HintWriter = nullptr;
+   if (ELFObjectWriter::useLoopLayout() &&
+       TM.getTargetTriple().getArch() == Triple::x86_64 &&
+       TM.getTargetTriple().isOSBinFormatELF() && TM.getFunctionSections() &&
+       !MF->getFunction().hasComdat() && !MF->getFunction().getSubprogram() &&
+-      !MF->hasInlineAsm() && MF->getSection()->getName().starts_with(".text."))
++      !HasAsmText() && MF->getSection()->getName().starts_with(".text."))
+     if (auto *Asm = OutStreamer->getAssemblerPtr())
+       HintWriter = static_cast<ELFObjectWriter *>(&Asm->getWriter());
+ 

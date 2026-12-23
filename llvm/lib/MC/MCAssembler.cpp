@@ -7,6 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/MC/MCAssembler.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/MC/MCELFObjectWriter.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/LineIterator.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
@@ -666,6 +672,13 @@ void MCAssembler::writeSectionData(raw_ostream &OS,
          OS.tell() - Start == getSectionAddressSize(*Sec));
 }
 
+static cl::opt<std::string> LoopLayout(
+    "x86-loop-layout", cl::Hidden,
+    cl::desc("Read ELF function section names and addresses modulo 64"));
+static cl::opt<bool> TraceMoves("x86-trace-loop-moves", cl::Hidden);
+
+bool ELFObjectWriter::useLoopLayout() { return !LoopLayout.empty(); }
+
 void MCAssembler::layout() {
   assert(getBackendPtr() && "Expected assembler backend");
   DEBUG_WITH_TYPE("mc-dump-pre", {
@@ -715,11 +728,101 @@ void MCAssembler::layout() {
     for (MCSection &Sec : *this)
       layoutSection(Sec);
 
+  // Function-section addresses from a preliminary link supply the low
+  // bits that are unavailable to the assembler. Never use the map as
+  // authority for instruction boundaries, sizes or branch destinations.
+  if (!LoopLayout.empty() &&
+      getContext().getTargetTriple().isOSBinFormatELF() &&
+      getContext().getTargetTriple().getArch() == Triple::x86_64 &&
+      !isBundlingEnabled()) {
+    auto File = MemoryBuffer::getFile(LoopLayout);
+    if (!File) {
+      getContext().reportError(SMLoc(),
+                               "cannot open loop layout " + LoopLayout);
+      return;
+    }
+    StringMap<unsigned> Bases;
+    for (line_iterator I(**File); !I.is_at_end(); ++I) {
+      auto [Name, Addr] = I->split(' ');
+      unsigned Base;
+      if (!Name.empty() && !Addr.trim().getAsInteger(10, Base) && Base < 64)
+        Bases[Name] = Base;
+    }
+    auto &Hints = static_cast<ELFObjectWriter &>(getWriter()).LoopHints;
+    SmallPtrSet<const MCSection *, 16> Touched;
+    struct Change {
+      MCFragment *Before, *Body, *After;
+      unsigned Bytes;
+    };
+    SmallVector<Change, 16> Changes;
+    for (auto H : Hints) {
+      auto *Body = H.Begin->getFragment();
+      auto *After = H.End->getFragment();
+      const auto *Sec = Body->getParent();
+      auto It = Bases.find(Sec->getName());
+      if (It == Bases.end() || H.Begin->getOffset() || H.End->getOffset() ||
+          Body->getKind() != MCFragment::FT_Relaxable ||
+          Body->getNext() != After ||
+          After->getKind() != MCFragment::FT_Align ||
+          After->getAlignment() != Align(1) || After->getSize() ||
+          Body->getVarSize() != 2 || Body->getSize() <= 16 ||
+          Body->getSize() > 32)
+        continue;
+      unsigned Start = (It->second + Body->Offset) % 64;
+      if (Start != 48)
+        continue;
+      MCFragment *Before = H.Padding;
+      if (Before->getNext() != Body ||
+          Before->getKind() != MCFragment::FT_Align ||
+          !Before->hasAlignEmitNops() || Before->getAlignment() != Align(16))
+        continue;
+      unsigned Pad = Before->getVarSize();
+      if (Pad < Body->getSize() - 16)
+        continue;
+      // The backedge ends the fragment. Shift the entire body and both
+      // its labels. No offset outside this interval can change.
+      Before->VarContentEnd -= Pad;
+      Body->Offset -= Pad;
+      After->Offset -= Pad;
+      After->VarContentEnd += Pad;
+      Changes.push_back({Before, Body, After, Pad});
+      Touched.insert(Sec);
+    }
+    // A short branch crossing the shifted interval might now require
+    // a long encoding. Reject the entire section in that case.
+    SmallPtrSet<const MCSection *, 4> Reject;
+    for (const MCSection *Sec : Touched) {
+      for (const MCFragment &F : *Sec) {
+        if (F.getKind() != MCFragment::FT_Relaxable)
+          continue;
+        if (!getBackend().mayNeedRelaxation(F.getOpcode(), F.getOperands(),
+                                            *F.getSubtargetInfo()))
+          continue;
+        for (auto &Fixup : F.getVarFixups())
+          if (fixupNeedsRelaxation(F, Fixup))
+            Reject.insert(Sec);
+      }
+    }
+    for (auto C : Changes) {
+      if (Reject.contains(C.Body->getParent())) {
+        C.Before->VarContentEnd += C.Bytes;
+        C.Body->Offset += C.Bytes;
+        C.After->Offset += C.Bytes;
+        C.After->VarContentEnd -= C.Bytes;
+      } else if (TraceMoves) {
+        errs() << C.Body->getParent()->getName() << " "
+               << C.Body->Offset + C.Bytes << " " << C.Body->getSize() << " "
+               << C.Bytes << "\n";
+      }
+    }
+  }
+
   flushPendingErrors();
 
   DEBUG_WITH_TYPE("mc-dump", {
-      errs() << "assembler backend - final-layout\n--\n";
-      dump(); });
+    errs() << "assembler backend - final-layout\n--\n";
+    dump();
+  });
 
   // Allow the object writer a chance to perform post-layout binding (for
   // example, to set the index fields in the symbol data).

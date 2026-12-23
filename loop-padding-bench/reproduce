@@ -1,0 +1,50 @@
+set -eu
+baseline=$(realpath "$1")
+patched=$(realpath "$2")
+ld=$(realpath "$3")
+export INPUTS=$PWD/w/inputs PROFILED=$PWD/w/pgobc
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p instr results w/{inputs/{base,plain,main,bc},pgobc}
+ln -sf "$ld" w/inputs/base/ld.lld
+ln -sf "$patched" w/llc
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c;do
+ m=$(basename "$f" .c)
+ cp "$m.bc" "$PROFILED/"
+ clang -O3 -march=znver4 -fPIC -ffunction-sections -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$f" -o "$INPUTS/bc/$m.bc"
+ for k in main plain;do
+  dir=$INPUTS/bc
+  if [[ $k == main ]];then dir=$PROFILED;fi
+  "$baseline" -O3 -function-sections -relocation-model=pic -filetype=obj "$dir/$m.bc" -o "$INPUTS/$k/$m.o"
+ done
+done
+bash all >results/final-sizes.txt
+bash bench
+python3 extra.py
+bash sample
+python3 audit.py >results/audit.txt
+python3 hot.py >results/hot.txt
+cp sqlite3.h w/
+curl -fsSL https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.4/test/speedtest1.c -o w/speedtest1.c
+bash speed
+taskset -c 2 python3 speed.py main >results/main-sqlite.txt & pid=$!
+taskset -c 6 python3 speed.py plain >results/plain-sqlite.txt
+wait $pid
+mkdir -p w/plain-929-copy-lib
+cp w/plain-929-main.so w/plain-929-copy-lib/libbench.so
+taskset -c 6 python3 recheck.py >results/recheck.txt
+python3 cost.py "$baseline" "$patched" "$ld" "$INPUTS/bc"
+if [[ $# -gt 3 ]];then
+ ln -sf "$(realpath "$4")" w/exp
+ bash genwide
+ bash widebench >results/wide-sizes.txt
+ python3 wide.py wide >results/wide.txt
+fi

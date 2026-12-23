@@ -1,0 +1,19 @@
+set -eu
+b=${INPUTS:-w/inputs}
+mkdir -p w/wide
+sed 's/for (int i = 0; i < (NBYTES == 8128 ? 28 : 20); i++) {/for (int i = 20; i < 25; i++) {/;s/r < 64;/r < 128;/' driver.c >w/four.c
+clang -O2 w/four.c -ldl -o w/four
+for seed in 0 811 929 1021 1217 1321 1487 1559; do
+ p=w/plain-$seed
+ args=()
+ if [[ $seed != 0 ]];then args=(-Wl,--shuffle-sections=.text.*=$seed);fi
+ clang -fuse-ld=lld --ld-path="$(realpath "$b/base/ld.lld")" -shared -Wl,-Bsymbolic,-z,defs "${args[@]}" "$b/plain/kernels.o" "$p/lz4-wide.o" "$b/plain/cJSON.o" "$p/hash-wide.o" "$b/plain/sqlite.o" -lm -o "$p-wide.so"
+ function sz() { echo $(size -A "$1"|awk '$1==".text"{print $2}') $(stat -c%s "$1"); }
+ echo "$seed $(sz $p-main.so) $(sz $p-wide.so) $(grep -c '^.text.XXH64 ' $p/hash-wide.log || true)"
+ test "$(sz $p-main.so)" = "$(sz $p-wide.so)"
+ for order in normal reverse;do
+  libs=($p-main.so $p-wide.so $p-copy.so)
+  if [[ $order == reverse ]];then libs=($p-wide.so $p-copy.so $p-main.so);fi
+  taskset -c 6 w/four "${libs[@]}" <sqlite.c >w/wide/$seed-$order-driver.dat
+ done
+done

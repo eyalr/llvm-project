@@ -1,0 +1,19 @@
+set -eu
+base=$1;patch=$2;orig=$3;hints=$4;cpu=$5
+mkdir -p w/$orig-runs
+for d in driver held short;do
+ f=$d;flags=()
+ if [[ $d == short ]];then f=driver;flags=(-DNBYTES=64);fi
+ clang -O2 "${flags[@]}" "$f.c" -ldl -o "w/$orig-$d"
+done
+for seed in 0 811 929 1021 1217 1321 1487 1559; do
+ p=w/$orig-$seed
+ cp $p-main.so $p-copy.so
+ for order in normal reverse;do
+  libs=($p-main.so $p-new.so $p-copy.so)
+  if [[ $order == reverse ]];then libs=($p-new.so $p-copy.so $p-main.so);fi
+  for d in driver held short;do
+   taskset -c "$cpu" "w/$orig-$d" "${libs[@]}" <sqlite.c >w/$orig-runs/$seed-$order-$d.dat
+  done
+ done
+done

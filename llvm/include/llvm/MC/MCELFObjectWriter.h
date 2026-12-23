@@ -163,6 +163,14 @@ public:
   };
   SmallVector<Symver, 0> Symvers;
 
+  static bool useLoopLayout();
+  // Labels bounding single-block loops eligible for padding redistribution.
+  struct LoopHint {
+    MCFragment *Padding;
+    const MCSymbol *Begin, *End;
+  };
+  SmallVector<LoopHint, 0> LoopHints;
+
   ELFObjectWriter(std::unique_ptr<MCELFObjectTargetWriter> MOTW,
                   raw_pwrite_stream &OS, bool IsLittleEndian);
   ELFObjectWriter(std::unique_ptr<MCELFObjectTargetWriter> MOTW,

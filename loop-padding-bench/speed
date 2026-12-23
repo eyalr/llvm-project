@@ -1,0 +1,7 @@
+set -eu
+for p in w/*-{main,new}.so;do
+ dir=${p%.so}-lib
+ mkdir -p "$dir"
+ ln -sf "../${p##*/}" "$dir/libbench.so"
+done
+clang -O2 -DSQLITE_OMIT_LOAD_EXTENSION w/speedtest1.c -Lw/plain-0-main-lib -lbench -lm -o w/speedtest

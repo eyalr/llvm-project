@@ -1,0 +1,7 @@
+set -eu
+for seed in 0 811 929 1021 1217 1321 1487 1559;do
+ p=w/plain-$seed
+ for m in hash lz4; do
+ w/exp -O3 -function-sections -relocation-model=pic -filetype=obj -x86-loop-layout=$p/addresses -x86-trace-loop-moves w/inputs/bc/$m.bc -o $p/$m-wide.o 2>$p/$m-wide.log
+ done
+done
