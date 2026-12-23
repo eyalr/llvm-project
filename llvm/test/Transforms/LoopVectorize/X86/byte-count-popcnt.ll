@@ -179,7 +179,12 @@ exit:
 ; ZEN-LABEL: define i64 @pointer_count(
 ; ZEN: icmp ult i64 %n, 64
 ; ZEN: icmp ult i64 %n, 128
-; ZEN-COUNT-2: load <64 x i8>
+; ZEN: @llvm.umin.i64({{.*}}, i64 63)
+; ZEN: count.bytes:
+; ZEN-COUNT-4: load <32 x i8>
+; ZEN: count.flush:
+; ZEN: add <32 x i8>
+; ZEN: @llvm.vector.reduce.add.v32i64
 ; ZEN: vec.epilog.vector.body:
 ; ZEN-NOT: label %vec.epilog.vector.body
 ; ZEN: @llvm.ctpop.i64(
@@ -261,8 +266,9 @@ exit:
 declare i64 @read_chunk(ptr)
 ; ZEN-LABEL: define i64 @count_chunks(
 ; ZEN: byte.count.tail:
-; ZEN: [[LEN:%[^ ]+]] = sub i8
-; ZEN: @llvm.get.active.lane.mask.v64i1.i8(i8 0, i8 [[LEN]])
+; ZEN: [[LEN:%[^ ]+]] = sub i64
+; ZEN: and i64 [[LEN]], 255
+; ZEN: bitcast i64 {{.*}} to <64 x i1>
 ; ZEN: @llvm.masked.load.v64i8
 ; ZEN: @llvm.ctpop.i64
 ; ZEN: ret i64

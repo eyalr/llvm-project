@@ -5517,31 +5517,31 @@ void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 // When every bypass leaves fewer than 64 elements, replace the scalar
 // preheader's edge to the scalar loop with a masked reduction and a direct
 // edge to the exit. VPlan execution removes the unreachable scalar loop.
-static void planMaskedCount(VPlan &Plan, LoadInst *Load) {
+static VPValue * planMaskedCount(VPlan &Plan, LoadInst *Load) {
   VPBasicBlock *Tail = Plan.getScalarPreheader();
   if (!Tail || Plan.getExitBlocks().size() != 1)
-    return;
+    return nullptr;
   VPIRBasicBlock *Exit = Plan.getExitBlocks().front();
   if (range_size(Exit->phis()) != 1)
-    return;
+    return nullptr;
   auto &Out = cast<VPIRPhi>(*Exit->phis().begin());
   auto *IncInst = cast<Instruction>(*(*Load->user_begin())->user_begin());
   if (Out.getIRPhi().getIncomingValueForBlock(Load->getParent()) !=
       *IncInst->user_begin())
-    return;
+    return nullptr;
   VPIRBasicBlock *Header = Plan.getScalarHeader();
   VPValue *Ptr = nullptr, *Sum = nullptr;
   for (VPRecipeBase &R : Header->phis()) {
     auto &Phi = cast<VPIRPhi>(R);
     if (Phi.getNumOperands() != 1)
-      return;
+      return nullptr;
     if (&Phi.getIRPhi() == Load->getPointerOperand())
       Ptr = Phi.getOperand(0);
     else if (Phi.getIRPhi().getType()->isIntegerTy(64))
       Sum = Phi.getOperand(0);
   }
   if (!Ptr || !Sum)
-    return;
+    return nullptr;
 
   auto *Cmp = cast<ICmpInst>(*Load->user_begin());
   VPBuilder B(Tail);
@@ -5576,6 +5576,7 @@ static void planMaskedCount(VPlan &Plan, LoadInst *Load) {
   VPBlockUtils::connectBlocks(Tail, Exit);
   Out.addIncoming(Result);
   Tail->setName("byte.count.tail");
+  return Mask;
 }
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     ElementCount BestVF, unsigned BestUF, VPlan &BestVPlan,
@@ -5702,8 +5703,8 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     return DenseMap<const SCEV *, Value *>();
   }
 
-  if (MaskedCount)
-    planMaskedCount(BestVPlan, MaskedCount);
+  VPValue *TailMask = MaskedCount ? planMaskedCount(BestVPlan, MaskedCount)
+                                  : nullptr;
 
   // 0. Generate SCEV-dependent code in the entry, including TripCount, before
   // making any changes to the CFG.
@@ -5773,6 +5774,17 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       getLoopEstimatedTripCount(OrigLoop, &OrigLoopInvocationWeight);
 
   BestVPlan.execute(&State);
+  if (TailMask) {
+    // Fewer than 64 bytes remain. On little-endian X86 the low bits
+    // map directly to the active byte lanes, avoiding a 64-byte constant.
+    auto *Mask = cast<IntrinsicInst>(State.get(TailMask));
+    assert(Mask->getIntrinsicID() == Intrinsic::get_active_lane_mask);
+    IRBuilder<> B(Mask);
+    Value *N = B.CreateZExt(Mask->getArgOperand(1), B.getInt64Ty());
+    Value *Bits = B.CreateSub(B.CreateShl(B.getInt64(1), N), B.getInt64(1));
+    Mask->replaceAllUsesWith(B.CreateBitCast(Bits, Mask->getType()));
+    Mask->eraseFromParent();
+  }
 
   // 2.6. Maintain Loop Hints
   // Keep all loop hints from the original loop on the vector loop (we'll
@@ -7521,6 +7533,126 @@ static LoadInst *getMaskedCountLoad(Loop *L, LoopVectorizationLegality &Legal,
   return nullptr;
 }
 
+// Experimental lowering for the two-way byte-count plan. Keep the full
+// 128-byte step and the epilogue, but accumulate four 32-byte compares
+// for up to 63 steps. Each combined lane is then at most 252.
+static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
+                                 ScalarEvolution &SE) {
+  using namespace PatternMatch;
+  Loop *Outer = LI.getLoopFor(H);
+  auto *Br = dyn_cast<CondBrInst>(H->getTerminator());
+  if (!Outer || Outer->getNumBlocks() != 1 || !Br || Br->getSuccessor(1) != H ||
+      range_size(H->phis()) != 3)
+    return;
+  // The canonical vector induction advances by 128 instead of one.
+  PHINode *Index = &*H->phis().begin();
+  Value *Next = Index->getIncomingValueForBlock(H);
+  Value *Limit;
+  CmpPredicate Pred;
+  if (!Index->getType()->isIntegerTy(64) ||
+      !match(Next, m_Add(m_Specific(Index), m_SpecificInt(128))) ||
+      !match(Br->getCondition(),
+             m_ICmp(Pred, m_Specific(Next), m_Value(Limit))) ||
+      Pred != ICmpInst::ICMP_EQ || !Outer->isLoopInvariant(Limit))
+    return;
+
+  SmallVector<BinaryOperator *, 2> Adds;
+  SmallVector<ICmpInst *, 2> Tests;
+  for (PHINode &Phi : drop_begin(H->phis())) {
+    auto *Add = dyn_cast<BinaryOperator>(Phi.getIncomingValueForBlock(H));
+    if (!Add || !Phi.hasOneUse() || !Phi.getType()->isIntegerTy(64) ||
+        Add->getOpcode() != Instruction::Add || Add->getOperand(0) != &Phi)
+      return;
+    auto *Reduce = dyn_cast<IntrinsicInst>(Add->getOperand(1));
+    if (!Reduce || Reduce->getIntrinsicID() != Intrinsic::vector_reduce_add)
+      return;
+    auto *Ext = dyn_cast<ZExtInst>(Reduce->getOperand(0));
+    auto *Cmp = Ext ? dyn_cast<ICmpInst>(Ext->getOperand(0)) : nullptr;
+    auto *Load = Cmp ? dyn_cast<LoadInst>(Cmp->getOperand(0)) : nullptr;
+    if (!Load || !Load->isSimple() || !Load->hasOneUse() || !Cmp->hasOneUse() ||
+        !Ext->hasOneUse() || !Reduce->hasOneUse() ||
+        !Outer->isLoopInvariant(Cmp->getOperand(1)) ||
+        Load->getType() !=
+            FixedVectorType::get(Type::getInt8Ty(H->getContext()), 64))
+      return;
+    Adds.push_back(Add);
+    Tests.push_back(Cmp);
+  }
+  auto *First = cast<LoadInst>(Tests[0]->getOperand(0));
+  auto *Second = cast<LoadInst>(Tests[1]->getOperand(0));
+  auto *G = dyn_cast<GetElementPtrInst>(First->getPointerOperand());
+  auto *G2 = dyn_cast<GetElementPtrInst>(Second->getPointerOperand());
+  if (!G || !G2 || !G->getSourceElementType()->isIntegerTy(8) ||
+      !G2->getSourceElementType()->isIntegerTy(8) || G->getNumIndices() != 1 ||
+      G2->getNumIndices() != 1 || G->getOperand(1) != Index ||
+      G2->getPointerOperand() != G ||
+      !match(G2->getOperand(1), m_SpecificInt(64)) ||
+      !Outer->isLoopInvariant(G->getPointerOperand()))
+    return;
+
+  SE.forgetLoop(Outer);
+  BasicBlock *Flush =
+      SplitBlock(H, H->getFirstNonPHIIt(), &DT, &LI, nullptr, "count.flush");
+  BasicBlock *Body =
+      BasicBlock::Create(H->getContext(), "count.bytes", H->getParent(), Flush);
+  Loop *Inner = LI.AllocateLoop();
+  Outer->addChildLoop(Inner);
+  Inner->addBasicBlockToLoop(Body, LI);
+  DT.addNewBlock(Body, H);
+  DT.changeImmediateDominator(Flush, Body);
+  H->getTerminator()->setSuccessor(0, Body);
+  IRBuilder<> B(H->getTerminator());
+  auto *Ty = FixedVectorType::get(B.getInt8Ty(), 32);
+  Value *Trips = B.CreateBinaryIntrinsic(
+      Intrinsic::umin, B.CreateLShr(B.CreateSub(Limit, Index), 7),
+      B.getInt64(63));
+  Value *Bytes = B.CreateShl(Trips, 7);
+  Value *End = B.CreateAdd(Index, Bytes);
+  Next->replaceAllUsesWith(End);
+  Value *Start = B.CreateGEP(B.getInt8Ty(), G->getPointerOperand(), Index);
+
+  B.SetInsertPoint(Body);
+  auto *Ptr = B.CreatePHI(Start->getType(), 2);
+  Ptr->addIncoming(Start, H);
+  auto *I = B.CreatePHI(B.getInt64Ty(), 2);
+  I->addIncoming(Trips, H);
+  PHINode *Counts[4];
+  for (auto &C : Counts) {
+    C = B.CreatePHI(Ty, 2);
+    C->addIncoming(Constant::getNullValue(Ty), H);
+  }
+  IRBuilder<> F(&*Flush->getFirstInsertionPt());
+  Value *Last[4];
+
+  for (unsigned J = 0; J != 4; ++J) {
+    ICmpInst *Test = Tests[J / 2];
+    auto *V = B.CreateAlignedLoad(
+        Ty, B.CreateConstGEP1_64(B.getInt8Ty(), Ptr, J * 32), Align(1));
+    Value *Key = B.CreateExtractVector(Ty, Test->getOperand(1), (J % 2) * 32);
+    Value *Inc = B.CreateZExt(B.CreateICmp(Test->getPredicate(), V, Key), Ty);
+    Value *Acc = B.CreateAdd(Counts[J], Inc);
+    Counts[J]->addIncoming(Acc, Body);
+    auto *Out = F.CreatePHI(Ty, 1);
+    Out->addIncoming(Acc, Body);
+    Last[J] = Out;
+  }
+  Ptr->addIncoming(B.CreateConstGEP1_64(B.getInt8Ty(), Ptr, 128), Body);
+  Value *Step = B.CreateSub(I, B.getInt64(1));
+  I->addIncoming(Step, Body);
+  B.CreateCondBr(B.CreateICmpEQ(Step, B.getInt64(0)), Flush, Body);
+  Inner->setLoopAlreadyUnrolled();
+  Value *Sum =
+      F.CreateAdd(F.CreateAdd(Last[0], Last[1]), F.CreateAdd(Last[2], Last[3]));
+  Value *Total = F.CreateAddReduce(
+      F.CreateZExt(Sum, FixedVectorType::get(F.getInt64Ty(), 32)));
+  for (unsigned J = 0; J != 2; ++J) {
+    Value *Old = Adds[J]->getOperand(1);
+    Adds[J]->dropPoisonGeneratingFlags();
+    Adds[J]->setOperand(1, J ? F.getInt64(0) : Total);
+    RecursivelyDeleteTriviallyDeadInstructions(Old);
+  }
+}
+
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -8030,7 +8162,8 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     });
     // Keep track of the iteration count check of the main vector loop.
     VPBasicBlock *MainBlocks[] = {cast<VPBasicBlock>(
-        BestMainPlan.getVectorPreheader()->getSinglePredecessor())};
+        BestMainPlan.getVectorPreheader()->getSinglePredecessor()),
+        cast<VPBasicBlock>(BestMainPlan.getVectorPreheader())};
     auto ExpandedSCEVs = LVP.executePlan(
         VF.Width, IC, BestMainPlan, Checks.hasChecks(),
         LoopVectorizationPlanner::EpilogueVectorizationKind::MainLoop,
@@ -8065,6 +8198,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     DEBUG_WITH_TYPE(VerboseDebug, {
       dbgs() << "final fn:\n" << *F << "\n";
     });
+    if (InterleaveCountLoop && IC == 2 && MaskedCount)
+      if (auto *Preheader = dyn_cast<VPIRBasicBlock>(MainBlocks[1]))
+        if (BasicBlock *H = Preheader->getIRBasicBlock()->getSingleSuccessor())
+          accumulateByteCounts(H, *LI, *DT, *PSE.getSE());
     ++LoopsEpilogueVectorized;
   } else {
     LVP.addMinimumIterationCheck(BestPlan, BestPlan,
