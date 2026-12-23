@@ -1,0 +1,33 @@
+set -eu
+mkdir -p w
+# Two small independent API additions and an immutable diagnostic table.
+cat >w/api.c <<'SRC'
+#include <stddef.h>
+unsigned count_separators(const unsigned char *p, size_t n) {
+  unsigned count = 0;
+  for (size_t i=0;i<n;i++) count += p[i]==',' || p[i]=='\n';
+  return count;
+}
+SRC
+cat >w/table.c <<'SRC'
+const char *const status_messages[] = {"valid", "missing field", "invalid format", "invalid length", "value out of range"};
+SRC
+cat >w/callback.c <<'SRC'
+#include <stddef.h>
+size_t for_each_record(void *ctx, int (*next)(void *)) {
+  size_t i=0;
+  while (next(ctx)>0) i++;
+  return i;
+}
+SRC
+for mod in api table callback;do
+ clang -O3 -march=znver4 -fPIC -ffunction-sections -c w/$mod.c -o w/$mod.o
+done
+sed 's/sprintf(version, /snprintf(version, sizeof version, /' src/cJSON.c >w/bounds.c
+sed 's/FN(sum){U/FN(sum){if (!p) return 0; U/' kernels.c >w/check.c
+for mod in bounds check compact;do
+ args=(-O3);file=w/$mod.c
+ if [[ $mod == compact ]];then file=src/lz4.c;args=(-Os);fi
+ clang "${args[@]}" -march=znver4 -fPIC -fprofile-use=train.profdata -I src -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$file" -o w/$mod.bc
+ llc -O3 -function-sections -relocation-model=pic -filetype=obj w/$mod.bc -o w/$mod.o
+done

@@ -25,6 +25,9 @@
 #include "llvm/ADT/RadixTree.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -1266,6 +1269,138 @@ static OutputSection *findFirstSection(Ctx &ctx, PhdrEntry *load) {
   return nullptr;
 }
 
+static cl::opt<std::string> stableLayout(
+    "x86-stable-layout", cl::Hidden,
+    cl::desc(
+        "Preserve x86-64 function offsets modulo 64 using a prior layout"));
+
+static cl::opt<bool> strictLayout(
+    "x86-stable-layout-strict", cl::Hidden,
+    cl::desc("Only move tracked sections to their recorded offset modulo 64"));
+
+namespace {
+struct PriorSlot {
+  uint64_t size;
+  unsigned offset;
+  unsigned weight;
+};
+using PriorLayout = llvm::StringMap<PriorSlot>;
+} // namespace
+
+static void readLayout(Ctx &ctx, PriorLayout &layout) {
+  auto file = readFile(ctx, stableLayout);
+  if (!file)
+    return;
+  for (StringRef line : llvm::split(file->getBuffer(), '\n')) {
+    line = line.trim();
+    if (line.empty() || line.starts_with("#"))
+      continue;
+    auto [name, fields] = line.split(' ');
+    PriorSlot row;
+    if (!name.starts_with(".text.") || fields.consumeInteger(10, row.size) ||
+        !fields.consume_front(" ") || fields.consumeInteger(10, row.offset) ||
+        !fields.consume_front(" ") || fields.getAsInteger(10, row.weight) ||
+        !row.size || row.offset >= 64 || row.weight > 65535 || !row.weight ||
+        !layout.try_emplace(name, row).second) {
+      Err(ctx) << "invalid x86 stable layout record: " << line;
+      layout.clear();
+      return;
+    }
+  }
+}
+
+// Require independently reorderable function sections. The caller opts in
+// to changing the order of these sections within a single input description.
+static bool stableCandidate(const InputSection &s) {
+  return s.kind() == InputSection::Regular && s.type == SHT_PROGBITS &&
+         s.flags == (SHF_ALLOC | SHF_EXECINSTR) &&
+         s.name().starts_with(".text.") && s.addralign() <= 16 && s.getSize() &&
+         s.dependentSections().empty();
+}
+
+// Group a 16-aligned section with any following less-aligned sections.
+// Moving a group by a multiple of 16 keeps its internal padding unchanged.
+// The last group stays fixed so the span of the run cannot change.
+static void stabilizeRun(MutableArrayRef<InputSection *> run, uint64_t pos,
+                         const PriorLayout &layout) {
+  struct Group {
+    size_t begin;
+    unsigned start;
+    uint64_t score[4];
+    uint64_t total;
+  };
+  SmallVector<Group, 0> groups;
+  for (auto [idx, s] : llvm::enumerate(run)) {
+    pos = alignToPowerOf2(pos, s->addralign());
+    if (s->addralign() == 16)
+      groups.push_back({idx, unsigned(pos % 64), {}, 0});
+    auto it = layout.find(s->name());
+    if (it != layout.end() && it->second.size == s->getSize()) {
+      groups.back().total += it->second.weight;
+      unsigned shift = (it->second.offset + 64 - pos % 64) % 64;
+      if (shift % 16 == 0)
+        groups.back().score[shift / 16] += it->second.weight;
+    }
+    pos += s->getSize();
+  }
+  if (groups.size() < 3)
+    return;
+
+  // best[i] is the maximum retained weight for the suffix at i.
+  // Rotate the last group of each candidate window to the front, or the
+  // first to the back. Each other group shifts by the same amount. Track
+  // all four possible scores incrementally in a bounded window.
+  size_t n = groups.size() - 1;
+  SmallVector<uint64_t, 0> best(n + 1, 0);
+  SmallVector<size_t, 0> end(n), pivot(n);
+  for (size_t i = n; i-- > 0;) {
+    auto &first = groups[i];
+    best[i] = first.score[0] + best[i + 1];
+    end[i] = i;
+    if (first.score[0])
+      continue;
+    uint64_t shifted[4] = {}, left = 0, total = first.total;
+    unsigned back = (first.start + 64 - groups[i + 1].start) % 64 / 16;
+    for (size_t j = i + 1; j < std::min(n, i + 64); ++j) {
+      auto &last = groups[j];
+      if (last.score[0])
+        break;
+      for (unsigned k = 0; k < 4; ++k)
+        shifted[k] += groups[j - 1].score[k];
+      left += last.score[back];
+      total += last.total;
+      unsigned width = (groups[j + 1].start + 64 - last.start) % 64 / 16;
+      unsigned delta = (last.start + 64 - first.start) % 64 / 16;
+      unsigned span =
+          (groups[j + 1].start + 64 - groups[i + 1].start) % 64 / 16;
+      uint64_t a = shifted[width] + last.score[(4 - delta) % 4];
+      uint64_t b = left + first.score[span];
+      if (strictLayout) {
+        // Every tracked section must keep its current residue or recover
+        // the original one. A section already displaced by an edit can
+        // otherwise land on a third, even slower offset.
+        if ((width && shifted[width] != total - last.total) ||
+            (delta && last.score[(4 - delta) % 4] != last.total))
+          a = 0;
+        if ((back && left != total - first.total) ||
+            (span && first.score[span] != first.total))
+          b = 0;
+      }
+      uint64_t score = std::max(a, b) + best[j + 1];
+      if (score > best[i]) {
+        best[i] = score;
+        end[i] = j;
+        pivot[i] = a >= b ? j : i + 1;
+      }
+    }
+  }
+  for (size_t i = 0; i < n; i = end[i] + 1)
+    if (end[i] != i)
+      std::rotate(run.begin() + groups[i].begin,
+                  run.begin() + groups[pivot[i]].begin,
+                  run.begin() + groups[end[i] + 1].begin);
+}
+
 // Assign addresses to an output section and offsets to its input sections and
 // symbol assignments. Return true if the output section's address has changed.
 bool LinkerScript::assignOffsets(OutputSection *sec) {
@@ -1371,7 +1506,27 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     // updates the output section size.
 
     auto &sections = cast<InputSectionDescription>(cmd)->sections;
-    for (InputSection *isec : sections) {
+    PriorLayout layout;
+    if (!stableLayout.empty() && ctx.arg.emachine == EM_X86_64 &&
+        !ctx.arg.relocatable && !hasSectionsCommand &&
+        ctx.arg.symbolOrderingFile.empty() &&
+        ctx.arg.sortSection == SortSectionPolicy::Default &&
+        sec->name == ".text")
+      readLayout(ctx, layout);
+
+    size_t pastRun = 0;
+    for (size_t idx = 0; idx < sections.size(); ++idx) {
+      if (!layout.empty() && idx >= pastRun &&
+          sections[idx]->addralign() == 16 && stableCandidate(*sections[idx])) {
+        pastRun = idx + 1;
+        while (pastRun < sections.size() && stableCandidate(*sections[pastRun]))
+          ++pastRun;
+        if (pastRun - idx >= 3)
+          stabilizeRun(MutableArrayRef<InputSection *>(sections).slice(
+                           idx, pastRun - idx),
+                       alignToPowerOf2(dot, 16), layout);
+      }
+      InputSection *isec = sections[idx];
       assert(isec->getParent() == sec);
       if (isa<PotentialSpillSection>(isec))
         continue;
