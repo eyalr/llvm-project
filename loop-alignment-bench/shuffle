@@ -1,0 +1,17 @@
+set -eu
+for v in main final;do
+ args=(); ll=./base
+ if [[ $v == final ]];then ll=./final/llc;args=(-x86-experimental-align-compact-loops);fi
+ mkdir -p out/${v}s
+ for f in kernels lz4 cJSON hash sqlite;do
+ "$ll" -O3 -function-sections -filetype=obj -relocation-model=pic "${args[@]}" "$f.bc" -o out/${v}s/$f.o
+ done
+ for seed in 11 22 33 44 55 66 77 88;do
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs,--shuffle-sections=.text.*=$seed out/${v}s/{kernels,lz4,cJSON,hash,sqlite}.o -lm -o out/${v}s/$seed.so
+ done
+done
+mkdir -p shuffled
+echo main final >shuffled/versions
+for cpu in 1 3 6;do for seed in 11 22 33 44 55 66 77 88;do
+ taskset -c $cpu ./driver out/{mains,finals}/$seed.so < sqlite.c >shuffled/$cpu-$seed.dat
+done;done

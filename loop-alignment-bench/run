@@ -1,0 +1,21 @@
+set -eu
+# Run from loop-alignment-bench with main and experiment llc binaries as arguments.
+ln -sf "$(realpath "$1")" base
+mkdir -p final
+ln -sf "$(realpath "$2")" final/llc
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c' | sha256sum -c -
+for f in kernels.c src/lz4.c src/cJSON.c src/hash.c;do
+ clang -O3 -march=znver4 -emit-llvm -c "$f" -o "$(basename "$f" .c).bc"
+done
+clang -O3 -march=znver4 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c sqlite.c -o sqlite.bc
+bash codegen main final all
+bash linkbench main final all
+bash bench result final all
+clang -O2 -DNBYTES=64 driver.c -ldl -o short
+DRIVER=short bash bench small final
+bash order
+bash shuffle
+for f in out/mains/*.o;do cmp "$f" "${f/mains/finals}";done
+for d in result small reorder shuffled;do python3 layouts.py "$d";done
+python3 sizes.py

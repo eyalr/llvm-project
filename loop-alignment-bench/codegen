@@ -1,0 +1,9 @@
+set -eu
+for v in "$@";do
+ mkdir -p out/$v
+ args=();ll=./$v/llc
+ case $v in final) args=(-x86-experimental-align-compact-loops -verify-machineinstrs);;main) ll=./base;;all) ll=./base;args=(-x86-experimental-pref-innermost-loop-alignment=5);;esac
+ for f in kernels lz4 cJSON hash sqlite;do
+  "$ll" -O3 -filetype=obj -relocation-model=pic "${args[@]}" "$f.bc" -o out/$v/$f.o
+ done
+done

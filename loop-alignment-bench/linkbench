@@ -1,0 +1,8 @@
+set -eu
+clang -O2 driver.c -ldl -o driver
+for v in "$@";do
+ for pad in 0 16 32 48;do
+ echo ".text; .p2align 6; .space $pad; .section .note.GNU-stack,\"\",@progbits" >pad.s
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs pad.s out/$v/{kernels,lz4,cJSON,hash,sqlite}.o -lm -o out/$v/$pad.so
+ done
+done

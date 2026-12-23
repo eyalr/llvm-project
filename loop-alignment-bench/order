@@ -1,0 +1,14 @@
+set -eu
+mkdir -p reorder
+echo main final >reorder/versions
+files=(kernels lz4 cJSON hash sqlite)
+for n in 1 2 3 4;do
+ files=("${files[@]:1}" "${files[0]}")
+ for v in main final; do
+  objs=();for f in "${files[@]}";do objs+=("out/$v/$f.o");done
+  clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs "${objs[@]}" -lm -o out/$v/r$n.so
+ done
+ for cpu in 1 3 6;do
+  taskset -c $cpu ./driver out/{main,final}/r$n.so < sqlite.c >reorder/$cpu-$n.dat
+ done
+done

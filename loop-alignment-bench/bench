@@ -1,0 +1,7 @@
+set -eu
+o=$1;shift;mkdir -p $o
+echo main "$@" >$o/versions
+for cpu in 1 3 6;do for pad in 0 16 32 48;do
+ a=();for v in main "$@";do a+=(out/$v/$pad.so);done
+ taskset -c $cpu ./${DRIVER:-driver} "${a[@]}" <sqlite.c >$o/$cpu-$pad.dat
+done;done
