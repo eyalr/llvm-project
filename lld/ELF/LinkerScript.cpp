@@ -1283,21 +1283,20 @@ static bool movableText(const InputSection &s) {
 
 // A short backward Jcc to a 16-byte boundary is a hint only. A false
 // positive affects placement, never the bytes or relocations in the section.
-static unsigned splitLoops(const InputSection &s, uint64_t addr) {
+static bool hasSplitLoop(const InputSection &s, uint64_t addr) {
   ArrayRef<uint8_t> bytes = s.content();
-  unsigned count = 0;
-  for (size_t start = 16; start + 17 <= bytes.size(); start += 16) {
-    if (((addr + start) & 63) != 48)
-      continue;
+  // Only offset 48 in each cache line can split a 17-32 byte loop
+  // with a 16-byte aligned header. Skip the function entry itself.
+  size_t first = (48 - addr) & 63;
+  for (size_t start = first ? first : 64; start + 17 <= bytes.size();
+       start += 64) {
     for (size_t len = 17; len <= 32 && start + len <= bytes.size(); ++len) {
       if ((bytes[start + len - 2] & 0xf0) == 0x70 &&
-          bytes[start + len - 1] == 256 - len) {
-        ++count;
-        break;
-      }
+          bytes[start + len - 1] == 256 - len)
+        return true;
     }
   }
-  return count;
+  return false;
 }
 
 // Return the extra leading padding. Preserve the following aligned address,
@@ -1310,7 +1309,8 @@ static unsigned redistribute(ArrayRef<InputSection *> rest, uint64_t pos) {
   uint64_t begin = alignTo(pos, 16);
   uint64_t end = begin + a.getSize();
   uint64_t limit = alignTo(end, rest[1]->addralign());
-  if (limit - end >= 16 && splitLoops(a, begin) && !splitLoops(a, begin + 16))
+  if (limit - end >= 16 && hasSplitLoop(a, begin) &&
+      !hasSplitLoop(a, begin + 16))
     return 16;
   return 0;
 }
@@ -1325,8 +1325,8 @@ static void exchange(MutableArrayRef<InputSection *> rest, uint64_t pos) {
   // next section. The inter-function and trailing gaps trade places.
   uint64_t bPos = begin + alignTo(a.getSize(), 16);
   uint64_t aPos = begin + alignTo(b.getSize(), 16);
-  unsigned oldCost = splitLoops(a, begin) + splitLoops(b, bPos);
-  if (oldCost && !splitLoops(b, begin) && !splitLoops(a, aPos))
+  bool split = hasSplitLoop(a, begin) || hasSplitLoop(b, bPos);
+  if (split && !hasSplitLoop(b, begin) && !hasSplitLoop(a, aPos))
     std::swap(rest[0], rest[1]);
 }
 
