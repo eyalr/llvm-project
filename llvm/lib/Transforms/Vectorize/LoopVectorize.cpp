@@ -139,6 +139,7 @@
 #include "llvm/Support/NativeFormatting.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/InjectTLIMappings.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
@@ -3219,6 +3220,13 @@ std::unique_ptr<VPlan> LoopVectorizationPlanner::selectBestEpiloguePlan(
 unsigned
 LoopVectorizationPlanner::selectInterleaveCount(VPlan &Plan, ElementCount VF,
                                                 InstructionCost LoopCost) {
+  // A full 64-bit comparison mask already fills a scalar register.
+  // For smaller masks let the usual interleave heuristics run when
+  // there is room for at least two iterations of a two-way loop.
+  if (Config.preferByteCount() && VF.isFixed() &&
+      (VF.getFixedValue() >= 64 || Config.getByteCountTC() / 4 < VF.getFixedValue()))
+    return 1;
+
   // -- The interleave heuristics --
   // We interleave the loop in order to expose ILP and reduce the loop overhead.
   // There are many micro-architectural considerations that we can't predict
@@ -7394,6 +7402,59 @@ static void preparePlanForEpilogueVectorLoop(
                  EpilogueLoopStep, SE);
 }
 
+static cl::opt<bool> VersionByteCounts(
+    "experimental-version-byte-counts", cl::Hidden, cl::init(false),
+    cl::desc("Split canonical byte counts at 128 iterations"));
+
+static Loop *splitByteCount(Loop *L, LoopInfo *LI, DominatorTree *DT,
+                            ScalarEvolution *SE, AssumptionCache *AC) {
+  BasicBlock *Header = L->getHeader();
+  BasicBlock *Exit = L->getExitBlock();
+  BasicBlock *Check = L->getLoopPreheader();
+  auto *Br = dyn_cast<CondBrInst>(Header->getTerminator());
+  auto *IV = L->getCanonicalInductionVariable();
+  if (!Exit || !Exit->getSinglePredecessor() || !Check || !Br || !IV ||
+      Header->hasAddressTaken() || !L->isLoopSimplifyForm() ||
+      !L->isLCSSAForm(*DT) || Br->getSuccessor(0) != Exit ||
+      !IV->getType()->isIntegerTy(64) || Header->size() > 16 ||
+      any_of(*Header, [](Instruction &I) { return isa<CallBase>(I); }))
+    return nullptr;
+
+  auto *Cmp = dyn_cast<ICmpInst>(Br->getCondition());
+  if (!Cmp || Cmp->getPredicate() != ICmpInst::ICMP_EQ ||
+      Cmp->getOperand(0) != IV->getIncomingValueForBlock(Header))
+    return nullptr;
+  Value *N = Cmp->getOperand(1);
+  if (isa<Constant>(N) || !L->isLoopInvariant(N))
+    return nullptr;
+
+  SE->forgetLoop(L);
+  BasicBlock *PH = SplitBlock(Check, Check->getTerminator(), DT, LI,
+                              nullptr, "bytecount.large.ph");
+  ValueToValueMapTy Map;
+  SmallVector<BasicBlock *, 4> Blocks;
+  Loop *Small = cloneLoopWithPreheader(PH, Check, L, Map, ".small", LI, DT,
+                                        Blocks);
+  remapInstructionsInBlocks(Blocks, Map, AC);
+  Instruction *Old = Check->getTerminator();
+  IRBuilder<> B(Old);
+  B.CreateCondBr(B.CreateICmpULT(B.CreateFreeze(N), B.getInt64(128)),
+                 Small->getLoopPreheader(), PH);
+  Old->eraseFromParent();
+  DT->changeImmediateDominator(Exit, Check);
+  for (PHINode &PN : Exit->phis()) {
+    Value *V = PN.getIncomingValue(0);
+    if (Value *Mapped = Map.lookup(V))
+      V = Mapped;
+    PN.addIncoming(V, Small->getHeader());
+  }
+  formDedicatedExitBlocks(Small, DT, LI, nullptr, true);
+  formDedicatedExitBlocks(L, DT, LI, nullptr, true);
+  addStringMetadataToLoop(Small, "llvm.loop.bytecount.small");
+  addStringMetadataToLoop(L, "llvm.loop.bytecount.large");
+  return Small;
+}
+
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -7590,6 +7651,18 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   // Use the cost model.
   VFSelectionContext Config(Opts, *TTI, &LVL, L, *F, PSE, DB, ORE, &Hints,
                             OptForSize);
+  if (VersionByteCounts && IsInnerLoop && !L->getParentLoop() &&
+      !findOptionMDForLoop(L, "llvm.loop.bytecount.small") &&
+      !findOptionMDForLoop(L, "llvm.loop.bytecount.large") &&
+      Config.canVersionByteCount()) {
+    if (Loop *Small = splitByteCount(L, LI, DT, SE, AC)) {
+      LAIs->clear();
+      processLoop(Small);
+      LAIs->clear();
+      processLoop(L);
+      return true;
+    }
+  }
   // Use the planner for vectorization.
   LoopVectorizationPlanner LVP(
       L, LI, DT, TLI, *TTI, &LVL,
