@@ -178,9 +178,11 @@ exit:
 ; A pointer induction with a runtime needle, as in std::count.
 ; ZEN-LABEL: define i64 @pointer_count(
 ; ZEN: icmp ult i64 %n, 64
-; ZEN: icmp ugt i64 %n, 95
-; ZEN: %prefix.len = select
+; ZEN: icmp ugt i64 %n, 2047
+; ZEN: icmp ne i64
+; ZEN: count.prefix:
 ; ZEN: @llvm.ctpop.i32(
+; ZEN: %prefix.len = phi i64
 ; ZEN: @llvm.umin.i64({{.*}}, i64 127)
 ; ZEN: count.bytes:
 ; ZEN-COUNT-2: load <32 x i8>
@@ -301,3 +303,67 @@ done:
   %r = phi i64 [ 0, %entry ], [ %new, %latch ]
   ret i64 %r
 }
+
+; A proven aligned pointer needs no run-time test or prefix load.
+; ZEN-LABEL: define i64 @aligned_count(
+; ZEN-NOT: count.prefix
+; ZEN-NOT: @llvm.ctpop.i32
+; ZEN: count.bytes:
+; ZEN: ret i64
+define i64 @aligned_count(ptr align 32 %p, i64 %n, i8 %needle) {
+entry:
+  %end = getelementptr inbounds i8, ptr %p, i64 %n
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %ph
+ph:
+  br label %loop
+loop:
+  %ptr = phi ptr [ %p, %ph ], [ %next, %loop ]
+  %s = phi i64 [ 0, %ph ], [ %add, %loop ]
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, %needle
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = getelementptr inbounds i8, ptr %ptr, i64 1
+  %done = icmp eq ptr %next, %end
+  br i1 %done, label %out, label %loop
+out:
+  %sum = phi i64 [ %add, %loop ]
+  br label %exit
+exit:
+  %r = phi i64 [ %sum, %out ], [ 0, %entry ]
+  ret i64 %r
+}
+
+; A runtime length below the crossover still uses byte counters.
+; ZEN-LABEL: define i64 @medium_count(
+; ZEN-NOT: count.prefix
+; ZEN-NOT: @llvm.ctpop.i32
+; ZEN: count.bytes:
+; ZEN: ret i64
+define i64 @medium_count(ptr %p, i64 %len, i8 %needle) {
+entry:
+  %n = and i64 %len, 2047
+  %end = getelementptr inbounds i8, ptr %p, i64 %n
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %ph
+ph:
+  br label %loop
+loop:
+  %ptr = phi ptr [ %p, %ph ], [ %next, %loop ]
+  %s = phi i64 [ 0, %ph ], [ %add, %loop ]
+  %v = load i8, ptr %ptr, align 1
+  %cmp = icmp eq i8 %v, %needle
+  %inc = zext i1 %cmp to i64
+  %add = add i64 %s, %inc
+  %next = getelementptr inbounds i8, ptr %ptr, i64 1
+  %done = icmp eq ptr %next, %end
+  br i1 %done, label %out, label %loop
+out:
+  %sum = phi i64 [ %add, %loop ]
+  br label %exit
+exit:
+  %r = phi i64 [ %sum, %out ], [ 0, %entry ]
+  ret i64 %r
+}
+; ZEN: !{!"llvm.loop.align", i32 32}

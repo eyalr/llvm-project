@@ -87,6 +87,7 @@
 #include "llvm/Analysis/CodeMetrics.h"
 #include "llvm/Analysis/CycleAnalysis.h"
 #include "llvm/Analysis/DemandedBits.h"
+#include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/LoopAccessAnalysis.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
@@ -5518,7 +5519,9 @@ void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 // short prefix to keep subsequent 32-byte loads within cache lines.
 // Only change the canonical loop with a dynamic rounded-down bound.
 static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
-                                 ScalarEvolution &SE) {
+                                 ScalarEvolution &SE,
+                                 const TargetTransformInfo &TTI, unsigned MaxTC,
+                                 AssumptionCache *AC) {
   using namespace PatternMatch;
   Loop *Outer = LI.getLoopFor(H);
   auto *Br = dyn_cast<CondBrInst>(H->getTerminator());
@@ -5570,35 +5573,63 @@ static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
 
   SE.forgetLoop(Outer);
   SE.forgetValue(Bound);
-  // The vector path has at least 64 bytes. Consume at most 31 up
-  // front, keeping one full step even on the shortest inputs.
-  IRBuilder<> P(Bound);
+  auto *VT = FixedVectorType::get(Type::getInt8Ty(H->getContext()), 32);
   Value *Base = G->getPointerOperand();
-  Value *Addr = P.CreatePtrToInt(Base, P.getInt64Ty());
-  Value *Skip = P.CreateAnd(P.CreateNeg(Addr), P.getInt64(31));
-  Skip = P.CreateSelect(P.CreateICmpUGE(N, P.getInt64(96)), Skip, P.getInt64(0),
-                        "prefix.len");
-  Value *Rest = P.CreateSub(N, Skip);
-  Limit = P.CreateAdd(Skip, P.CreateAnd(Rest, P.getInt64(-64)));
-  Bound->replaceAllUsesWith(Limit);
-  Index->setIncomingValueForBlock(PH, Skip);
-  P.SetInsertPoint(PH->getTerminator());
-  auto *VT = FixedVectorType::get(P.getInt8Ty(), 32);
-  Value *Key = P.CreateExtractVector(VT, Cmp->getOperand(1), uint64_t(0));
-  Value *Data = P.CreateAlignedLoad(VT, Base, Align(1));
-  Value *Matches = P.CreateICmp(Cmp->getPredicate(), Data, Key);
-  Value *Mask = P.CreateSub(
-      P.CreateShl(P.getInt32(1), P.CreateTrunc(Skip, P.getInt32Ty())),
-      P.getInt32(1));
-  Value *Active = P.CreateBitCast(Mask, Matches->getType());
-  Value *Bits = P.CreateBitCast(
-      P.CreateSelect(Active, Matches,
-                     Constant::getNullValue(Matches->getType())),
-      P.getInt32Ty());
-  Value *Prefix = P.CreateZExt(P.CreateUnaryIntrinsic(Intrinsic::ctpop, Bits),
-                               P.getInt64Ty());
-  Phi.setIncomingValueForBlock(
-      PH, P.CreateAdd(Phi.getIncomingValueForBlock(PH), Prefix));
+  Align A = getKnownAlignment(Base, H->getDataLayout(), Bound, AC, &DT);
+  // A split load is only possible when the start is not already aligned.
+  // On the measured X86 target the prefix pays off around 32 steps.
+  // Lower the crossover when TTI already charges for unaligned loads.
+  auto Cost = [&](Align Al) {
+    return TTI.getMemoryOpCost(Instruction::Load, VT, Al, 0,
+                               TargetTransformInfo::TCK_RecipThroughput);
+  };
+  InstructionCost Unaligned = Cost(A), Aligned = Cost(Align(32));
+  unsigned Crossover =
+      Unaligned.isValid() && Aligned.isValid() && Unaligned > Aligned ? 512
+                                                                      : 2048;
+  Value *Needle = llvm::getSplatValue(Cmp->getOperand(1));
+  if (A < Align(32) && (!MaxTC || MaxTC >= Crossover) &&
+      TTI.getCacheLineSize() >= 64 && Needle && DT.dominates(Needle, Bound)) {
+    IRBuilder<> P(Bound);
+    Value *Addr = P.CreatePtrToInt(Base, P.getInt64Ty());
+    Value *Skip = P.CreateAnd(P.CreateNeg(Addr), P.getInt64(31));
+    Value *Peel = P.CreateAnd(P.CreateICmpUGE(N, P.getInt64(Crossover)),
+                              P.CreateIsNotNull(Skip));
+    DomTreeUpdater DTU(DT, DomTreeUpdater::UpdateStrategy::Eager);
+    Instruction *Then =
+        SplitBlockAndInsertIfThen(Peel, Bound, false, nullptr, &DTU, &LI);
+    BasicBlock *Prefix = Then->getParent();
+    Prefix->setName("count.prefix");
+    P.SetInsertPoint(Then);
+    Value *Data = P.CreateAlignedLoad(VT, Base, A);
+    Value *Matches = P.CreateICmp(Cmp->getPredicate(), Data,
+                                  P.CreateVectorSplat(32, Needle));
+    Value *Mask = P.CreateSub(
+        P.CreateShl(P.getInt32(1), P.CreateTrunc(Skip, P.getInt32Ty())),
+        P.getInt32(1));
+    Value *Active = P.CreateBitCast(Mask, Matches->getType());
+    Value *Bits = P.CreateBitCast(
+        P.CreateSelect(Active, Matches,
+                       Constant::getNullValue(Matches->getType())),
+        P.getInt32Ty());
+    Value *Extra = P.CreateZExt(P.CreateUnaryIntrinsic(Intrinsic::ctpop, Bits),
+                                P.getInt64Ty());
+    P.SetInsertPoint(Bound);
+    auto *Start = P.CreatePHI(N->getType(), 2, "prefix.len");
+    auto *Count = P.CreatePHI(N->getType(), 2, "prefix.count");
+    Start->addIncoming(P.getInt64(0), PH);
+    Start->addIncoming(Skip, Prefix);
+    Count->addIncoming(P.getInt64(0), PH);
+    Count->addIncoming(Extra, Prefix);
+    BasicBlock *Join = Bound->getParent();
+    Value *Rest = P.CreateSub(N, Start);
+    Limit = P.CreateAdd(Start, P.CreateAnd(Rest, P.getInt64(-64)));
+    Bound->replaceAllUsesWith(Limit);
+    Index->setIncomingValueForBlock(Join, Start);
+    P.SetInsertPoint(Join->getTerminator());
+    Phi.setIncomingValueForBlock(
+        Join, P.CreateAdd(Phi.getIncomingValueForBlock(Join), Count));
+  }
   BasicBlock *Flush =
       SplitBlock(H, H->getFirstNonPHIIt(), &DT, &LI, nullptr, "count.flush");
   BasicBlock *Body =
@@ -5635,7 +5666,6 @@ static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
   Value *Last[2];
 
   for (unsigned J = 0; J != 2; ++J) {
-
     auto *V = B.CreateAlignedLoad(
         Ty, B.CreateConstGEP1_64(B.getInt8Ty(), Ptr, J * 32), Align(1));
     Value *Key = B.CreateExtractVector(Ty, Cmp->getOperand(1), J * 32);
@@ -5650,9 +5680,12 @@ static void accumulateByteCounts(BasicBlock *H, LoopInfo &LI, DominatorTree &DT,
   Value *Step = B.CreateSub(I, B.getInt64(1));
   I->addIncoming(Step, Body);
   B.CreateCondBr(B.CreateICmpEQ(Step, B.getInt64(0)), Flush, Body);
+  // The paired compare/count loop fits in 32 bytes on X86-64. Avoid
+  // placing it across a 64-byte instruction fetch boundary.
+  if (TTI.getCacheLineSize() == 64)
+    addStringMetadataToLoop(Inner, "llvm.loop.align", 32);
   Inner->setLoopAlreadyUnrolled();
-  Value *Sum =
-      F.CreateAdd(Last[0], Last[1]);
+  Value *Sum = F.CreateAdd(Last[0], Last[1]);
   Value *Total = F.CreateAddReduce(
       F.CreateZExt(Sum, FixedVectorType::get(F.getInt64Ty(), 32)));
   Add->dropPoisonGeneratingFlags();
@@ -5889,6 +5922,10 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   TTI.getUnrollingPreferences(OrigLoop, SE, UP, ORE);
   bool UnrollVectorizedLoop = UP.UnrollVectorizedLoop;
 
+  // Query the original loop before invalidating its SCEVs.
+  unsigned CountMaxTC = TailMask ? SE.getSmallConstantMaxTripCount(OrigLoop) : 0;
+  AssumptionCache *CountAC = TailMask ? Legal->getAssumptionCache() : nullptr;
+
   // Forget the original loop and block dispositions.
   SE.forgetLoop(OrigLoop);
   SE.forgetBlockAndLoopDispositions();
@@ -5942,8 +5979,10 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   if (HeaderVPBB)
     legacyCSE(State.CFG.VPBB2IRBB.lookup(HeaderVPBB));
 
-  if (TailMask && HeaderVPBB && BestUF == 1)
-    accumulateByteCounts(State.CFG.VPBB2IRBB.lookup(HeaderVPBB), *LI, *DT, SE);
+  if (TailMask && HeaderVPBB && BestUF == 1 &&
+      (!CountMaxTC || CountMaxTC >= 512))
+    accumulateByteCounts(State.CFG.VPBB2IRBB.lookup(HeaderVPBB), *LI, *DT, SE,
+                         TTI, CountMaxTC, CountAC);
 
   // Wrap the generated blocks in VPIRBasicBlocks, so they can be used in the
   // epilogue plan.
