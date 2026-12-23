@@ -8856,6 +8856,52 @@ static bool strengthReduceVectorPhiUsers(PHINode *Phi, LoopInfo *LI) {
   return true;
 }
 
+// Select a swapped halfword load in hot code before lowering obscures
+// adjacent addresses. Two byte loads feeding a wider masked index can
+// otherwise survive all the way through instruction selection.
+static LoadInst *matchHotBytePair(Instruction &I, ProfileSummaryInfo *PSI,
+                                  BlockFrequencyInfo *BFI,
+                                  const TargetLowering &TLI) {
+  Value *High, *Low;
+  if (!match(&I, m_c_Or(m_OneUse(m_Shl(m_OneUse(m_ZExt(m_Value(High))),
+                                       m_SpecificInt(8))),
+                        m_OneUse(m_ZExt(m_Value(Low))))))
+    return nullptr;
+
+  auto *A = dyn_cast<LoadInst>(High);
+  auto *B = dyn_cast<LoadInst>(Low);
+  if (!A || !B || !A->getType()->isIntegerTy(8) ||
+      !B->getType()->isIntegerTy(8) || !A->isSimple() || !B->isSimple() ||
+      !A->hasOneUse() || !B->hasOneUse() || A->getPointerAddressSpace() ||
+      A->getParent() != I.getParent() || B->getParent() != I.getParent() ||
+      A->getMetadata(LLVMContext::MD_nontemporal) ||
+      B->getMetadata(LLVMContext::MD_nontemporal))
+    return nullptr;
+
+  auto *GEP = dyn_cast<GetElementPtrInst>(B->getPointerOperand());
+  if (!GEP || !GEP->getSourceElementType()->isIntegerTy(8) ||
+      GEP->getNumIndices() != 1 ||
+      GEP->getPointerOperand() != A->getPointerOperand() ||
+      GEP->getOperand(1)->getType()->isIntegerTy(1) ||
+      !match(GEP->getOperand(1), m_One()) || !A->comesBefore(B))
+    return nullptr;
+
+  // Do not move the second access across a memory operation, call or
+  // control transfer. Bound the search to a short local sequence.
+  unsigned Budget = 6;
+  for (Instruction *J = A->getNextNode(); J != B; J = J->getNextNode())
+    if (!Budget-- || !isa<ZExtInst, GetElementPtrInst, BinaryOperator>(J))
+      return nullptr;
+
+  if (!TLI.isOperationLegal(ISD::BSWAP, MVT::i16) ||
+      !TLI.isLoadLegal(MVT::i16, MVT::i16, A->getAlign(), 0,
+                       ISD::NON_EXTLOAD) ||
+      TLI.getTargetMachine().getTargetTriple().getArch() != Triple::x86_64 ||
+      !PSI->isHotBlock(I.getParent(), BFI))
+    return nullptr;
+  return A;
+}
+
 bool CodeGenPrepare::optimizeInst(Instruction *I, ModifyDT &ModifiedDT) {
   bool AnyChange = false;
   AnyChange = fixupDbgVariableRecordsOnInst(*I);
@@ -8864,6 +8910,24 @@ bool CodeGenPrepare::optimizeInst(Instruction *I, ModifyDT &ModifiedDT) {
   // stepping on each other's toes.
   if (InsertedInsts.count(I))
     return AnyChange;
+
+  if (I->getOpcode() == Instruction::Or && PSI && BFI &&
+      PSI->hasProfileSummary() &&
+      (I->getType()->isIntegerTy(32) || I->getType()->isIntegerTy(64))) {
+    if (auto *Hi = matchHotBytePair(*I, PSI, BFI, *TLI)) {
+      IRBuilder<> B(Hi);
+      // Drop byte-specific alias and range metadata on the wider load.
+      auto *Word = B.CreateAlignedLoad(B.getInt16Ty(), Hi->getPointerOperand(),
+                                       Hi->getAlign());
+      auto *Swap = B.CreateUnaryIntrinsic(Intrinsic::bswap, Word);
+      replaceAllUsesWith(I, B.CreateZExt(Swap, I->getType()), FreshBBs,
+                         IsHugeFunc);
+      RecursivelyDeleteTriviallyDeadInstructions(
+          I, TLInfo, nullptr,
+          [&](Value *V) { removeAllAssertingVHReferences(V); });
+      return true;
+    }
+  }
 
   // TODO: Move into the switch on opcode below here.
   if (PHINode *P = dyn_cast<PHINode>(I)) {

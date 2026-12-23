@@ -1,0 +1,10 @@
+set -eu
+clang -Iw -O2 hold.c -ldl -o w/rotate-bin
+mkdir -p w/rotate
+for seed in 2111 2221 2347 2441 2539 2687 2791 2837;do
+ p=w/candidate-$seed
+ for order in 'main new copy' 'new copy main' 'copy main new' 'copy new main' 'main copy new' 'new main copy';do
+ set -- $order
+ taskset -c 6 w/rotate-bin "$p-$1.so" "$p-$2.so" "$p-$3.so" >w/rotate/$seed-$1-$2-$3
+ done
+done

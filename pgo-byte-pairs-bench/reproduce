@@ -1,0 +1,50 @@
+set -euo pipefail
+ln -sf "$(realpath "$1")" control
+ln -sf "$(realpath "$2")" candidate
+ld=$(realpath -s "$3")
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p w/{main,candidate} instr results inputs
+cp sqlite3.h w/
+curl -fsSL https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.4/test/speedtest1.c -o w/speedtest1.c
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+for m in kernels cJSON lz4 sqlite hash;do
+ cp "$m.bc" inputs/
+ for v in control candidate;do
+  d=$v
+  if [[ $v == control ]];then d=main;fi
+  ./$v -O3 -function-sections -relocation-model=pic -filetype=obj inputs/$m.bc -o w/$d/$m.o
+ done
+done
+ln -sfn candidate w/pilot
+python3 sizes.py >results/functions.txt
+bash links "$ld" pilot >results/pilot-size.txt
+ln -sf pilot-0-main.so w/pgo.so
+bash profile
+python3 hot.py >results/hot.txt
+taskset -c 6 python3 speed.py pilot >results/pilot-sqlite.txt & pid=$!
+bash run pilot 2
+wait "$pid"
+python3 validation.py pilot >results/pilot.txt
+bash lookup pilot
+bash links2 "$ld" candidate >results/hold-size.txt
+bash hold candidate
+bash rotate
+python3 cost.py small
+for i in 1 2 3 4 5;do python3 cost.py big "$i" & done
+wait
+python3 paired.py small
+python3 paired.py large
+python3 stats.py >results/summary.txt
+python3 holdstats.py |tail -3 >results/hold.txt
+python3 rotate.py |tail -6 >results/rotate.txt
+./candidate -mtriple=x86_64-linux -mattr=+movbe -filetype=obj ../llvm/test/CodeGen/X86/hot-byte-pair.ll -o w/test.o
+clang -O2 exhaustive.c w/test.o -o w/exhaustive
+w/exhaustive

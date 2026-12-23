@@ -1,0 +1,7 @@
+set -eu
+clang -O2 sample.c -ldl -o w/sample
+clang -O2 -DHELD sample.c -ldl -o w/heldsample
+for s in 0;do
+ p=w/pgo
+ for exe in sample heldsample;do taskset -c 7 w/$exe $p.so <sqlite.c;done >$p.samples
+done

@@ -1,0 +1,9 @@
+set -eu
+clang -Iw -O2 hold.c -ldl -o w/lookup
+mkdir -p w/hold
+for seed in 2111 2221 2347 2441 2539 2687 2791 2837; do
+ p=w/$1-$seed
+ cp "$p-main.so" "$p-copy.so"
+ taskset -c 6 w/lookup $p-main.so $p-new.so $p-copy.so >w/hold/$seed-a
+ taskset -c 6 w/lookup $p-copy.so $p-new.so $p-main.so >w/hold/$seed-b
+done

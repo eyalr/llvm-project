@@ -1,0 +1,8 @@
+set -eu
+clang -Iw -O2 lookup.c -ldl -o w/lookup
+mkdir -p w/look
+for seed in 0 811 929 1021 1217 1321 1487 1559; do
+ p=w/$1-$seed
+ taskset -c 1 w/lookup $p-main.so $p-new.so $p-copy.so >w/look/$seed-a
+ taskset -c 1 w/lookup $p-copy.so $p-new.so $p-main.so >w/look/$seed-b
+done
