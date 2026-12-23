@@ -203,6 +203,10 @@ static cl::opt<bool> RenumberBlocksBeforeView(
         "into a dot graph. Only used when a function is being printed."),
     cl::init(false), cl::Hidden);
 
+static cl::opt<bool> EnableExtTspDispatch(
+    "ext-tsp-hot-dispatch", cl::Hidden,
+    cl::desc("Use ExtTSP in large functions with a hot multiway dispatch"));
+
 static cl::opt<unsigned> ExtTspBlockPlacementMaxBlocks(
     "ext-tsp-block-placement-max-blocks",
     cl::desc("Maximum number of basic blocks in a function to run ext-TSP "
@@ -3482,6 +3486,17 @@ bool MachineBlockPlacement::run(MachineFunction &MF) {
     UseExtTspForPerf =
         !UseExtTspForSize && EnableExtTspBlockPlacement &&
         (ApplyExtTspWithoutProfile || MF.getFunction().hasProfileData());
+
+    // A frequently executed switch has many competing successors. Use
+    // ExtTSP to cluster their paths, but leave ordinary loops alone.
+    if (EnableExtTspDispatch && !UseExtTspForPerf && !OptForSize &&
+        MF.size() >= 64 && MF.getFunction().hasProfileData() &&
+        MBFI->getBlockProfileCount(&MF.front()).value_or(0)) {
+      UseExtTspForPerf = llvm::any_of(MF, [&](const MachineBasicBlock &MBB) {
+        return MBB.succ_size() >= 16 &&
+               MBFI->getBlockFreq(&MBB) >= MBFI->getEntryFreq();
+      });
+    }
   }
 
   // Apply tail duplication.
