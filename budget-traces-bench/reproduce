@@ -1,0 +1,23 @@
+set -eu
+export LLC="$(realpath "$1")"
+PATCH="$(realpath "$2")"
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p instr
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+bash code main
+bash code cap -max-bytes-for-alignment=7
+LLC="$PATCH" bash code off -verify-machineinstrs
+for f in main/*.o; do cmp "$f" "off/${f#main/}"; done
+python3 fit.py "$PATCH" main fit >fit.txt
+python3 fit.py "$PATCH" cap both >both.txt
+for x in driver held; do clang -O2 "$x.c" -ldl -o "$x"; done
+bash run
+python3 report.py

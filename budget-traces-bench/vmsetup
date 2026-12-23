@@ -1,0 +1,19 @@
+set -eu
+# Start in this directory with the two source archives.
+root=$PWD
+mkdir -p w/out
+echo 'ce543ab854bc256b61b71e9b27f831ffd1bfd60a479d639f8be7f9757cf573e9  Python-3.14.2.tar.xz
+4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae  lua-5.4.8.tar.gz' | sha256sum -c -
+tar xf Python-3.14.2.tar.xz -C w
+tar xf lua-5.4.8.tar.gz
+ln -s w/Python-3.14.2 py
+ln -s lua-5.4.8/src lua
+(cd py
+ CC=clang CFLAGS="-O2 -g0 -march=znver4" LDFLAGS="-fuse-ld=lld" ./configure --without-ensurepip --disable-test-modules --without-doc-strings
+ make -j5 python >"$root/w/pylog" 2>&1
+ clang -O2 -g0 -march=znver4 -DNDEBUG -std=c11 -fvisibility=hidden -I./Include/internal -I./Include/internal/mimalloc -I. -I./Include -DPy_BUILD_CORE -emit-llvm -c Python/ceval.c -o "$root/py.bc")
+grep ' -o python .*Python/ceval.o' w/pylog | tail -1 >pylink
+test -s pylink
+(cd lua
+ make -j3 linux CC=clang MYCFLAGS='-march=znver4 -O3' MYLDFLAGS='-fuse-ld=lld'
+ clang -O3 -march=znver4 -DLUA_USE_LINUX -emit-llvm -c lvm.c -o "$root/lua.bc")

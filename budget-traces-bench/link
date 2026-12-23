@@ -1,0 +1,8 @@
+set -eu
+for v in "$@";do
+ for seed in ${SEEDS:-0 11 22 33 44 55 66 77};do
+ args=()
+ if [[ $seed != 0 ]];then args+=("-Wl,--shuffle-sections=.text.*=$seed");fi
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs "${args[@]}" "$v"/{kernels,lz4,cJSON,hash,sqlite}.o -lm -o "$v/$seed.so"
+ done
+done

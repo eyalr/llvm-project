@@ -1,0 +1,13 @@
+set -eu
+clang -O2 apps.c -ldl -o apps
+mkdir -p pairs
+for seed in 101 203 307 409 511 613 0 11 22 33 44 55;do
+ for d in apps held;do
+  for order in 0 1; do
+   libs=(main/$seed.so frozen/$seed.so)
+   if [[ $order == 1 ]];then libs=(frozen/$seed.so main/$seed.so);fi
+   taskset -c 2 ./$d "${libs[@]}" <sqlite.c >pairs/$seed-$order-$d.dat
+  done
+ done
+ echo "$seed done"
+done

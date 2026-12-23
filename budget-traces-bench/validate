@@ -1,0 +1,13 @@
+set -eu
+SEEDS="101 203 307 409 511 613" bash link main
+bash freeze
+mkdir -p final
+for seed in 101 203 307 409 511 613 0 11 22 33 44 55;do
+ cp main/$seed.so final/copy.so
+ for cpu in 3 6;do
+  for d in driver held;do
+   taskset -c "$cpu" ./$d main/$seed.so frozen/$seed.so final/copy.so <sqlite.c >final/$seed-$cpu-$d.dat
+  done
+ done
+ echo "$seed done"
+done

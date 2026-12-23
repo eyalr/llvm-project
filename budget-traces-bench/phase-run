@@ -1,0 +1,18 @@
+set -eu
+export SEEDS="0 11 22 33 44 55"
+python3 phase.py
+mkdir -p control/{main,fit,phase}
+clang -c shift.s -o shift.o
+bash phase-link main fit phase
+(root=$PWD;cd control; python3 "$root/gate.py" fit phase) >phase-sizes.txt
+python3 phase.py verify >addresses.txt
+mkdir -p controlled
+for seed in $SEEDS; do
+ cp control/main/$seed.so controlled/copy.so
+ for cpu in 1 4;do
+  for d in driver held;do
+   taskset -c "$cpu" ./$d control/main/$seed.so control/phase/$seed.so control/fit/$seed.so controlled/copy.so <sqlite.c >controlled/$seed-$cpu-$d.dat
+  done
+ done
+ echo "$seed done"
+done

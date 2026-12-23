@@ -1,0 +1,17 @@
+set -eu
+export SEEDS="${SEEDS:-0 11 22 33 44 55}"
+versions=(main fit cap both)
+bash link "${versions[@]}"
+python3 gate.py fit cap both >sizes.txt
+mkdir -p times
+for seed in $SEEDS;do
+ libs=()
+ for v in "${versions[@]}";do libs+=("$v/$seed.so");done
+ cp main/$seed.so times/copy.so
+ for cpu in ${CPUS:-2 5};do
+  for d in driver held;do
+   taskset -c "$cpu" ./$d "${libs[@]}" times/copy.so <sqlite.c >times/$seed-$cpu-$d.dat
+  done
+ done
+ echo "$seed done"
+done

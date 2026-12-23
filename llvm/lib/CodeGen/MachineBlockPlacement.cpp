@@ -203,6 +203,14 @@ static cl::opt<bool> RenumberBlocksBeforeView(
         "into a dot graph. Only used when a function is being printed."),
     cl::init(false), cl::Hidden);
 
+static cl::opt<bool> BudgetTraces(
+    "budget-traces", cl::Hidden, cl::init(false),
+    cl::desc("Group profiled fallthrough chains in machine block placement"));
+
+static cl::list<std::string>
+    BudgetFunctions("budget-trace-function", cl::Hidden, cl::ZeroOrMore,
+                    cl::desc("Restrict budget-traces to a measured function"));
+
 static cl::opt<unsigned> ExtTspBlockPlacementMaxBlocks(
     "ext-tsp-block-placement-max-blocks",
     cl::desc("Maximum number of basic blocks in a function to run ext-TSP "
@@ -603,6 +611,7 @@ class MachineBlockPlacement {
 
   /// Apply a post-processing step optimizing block placement.
   void applyExtTsp(bool OptForSize);
+  bool placeProfileChains();
 
   /// Modify the existing block placement in the function and adjust all jumps.
   void assignBlockOrder(const std::vector<const MachineBasicBlock *> &NewOrder);
@@ -3537,6 +3546,15 @@ bool MachineBlockPlacement::run(MachineFunction &MF) {
     createCFGChainExtTsp();
   }
 
+  if (BudgetTraces && !UseExtTspForPerf && !UseExtTspForSize && !OptForSize &&
+      MF.size() >= 4 && MF.size() <= ExtTspBlockPlacementMaxBlocks &&
+      MF.getFunction().hasProfileData() &&
+      !MF.getTarget().requiresStructuredCFG() &&
+      (BudgetFunctions.empty() ||
+       llvm::is_contained(BudgetFunctions, MF.getName())) &&
+      placeProfileChains())
+    createCFGChainExtTsp();
+
   optimizeBranches();
   alignBlocks();
 
@@ -3556,6 +3574,77 @@ bool MachineBlockPlacement::run(MachineFunction &MF) {
 
   // We always return true as we have no way to track whether the final order
   // differs from the original order.
+  return true;
+}
+
+// Preserve every existing fallthrough, including loop-internal paths. Let
+// ExtTSP move only whole chains. Score the proposed order using the original
+// block-level edges so a long chain cannot hide an expensive transfer.
+// The caller can recompile with an allowlist after measuring relaxed sizes.
+bool MachineBlockPlacement::placeProfileChains() {
+  if (!MBFI->getBlockProfileCount(&F->front()).value_or(0))
+    return false;
+  using namespace codelayout;
+  SmallVector<uint64_t, 0> Size, Count, ChainSize, ChainCount, Start;
+  DenseMap<const MachineBasicBlock *, unsigned> Index;
+  SmallVector<unsigned, 0> Chain;
+  std::vector<const MachineBasicBlock *> Blocks;
+  MachineBasicBlock *Prev = nullptr;
+  for (auto &BB : *F) {
+    if (BB.isEHPad() || BB.hasAddressTaken() ||
+        BB.isInlineAsmBrIndirectTarget())
+      return false;
+    if (!Prev || Prev->getFallThrough() != &BB) {
+      Start.push_back(Blocks.size());
+      ChainSize.push_back(0);
+      ChainCount.push_back(0);
+    }
+    Index[&BB] = Blocks.size();
+    Blocks.push_back(&BB);
+    Chain.push_back(Start.size() - 1);
+    auto Insts = instructionsWithoutDebug(BB.instr_begin(), BB.instr_end());
+    Size.push_back(
+        std::max<uint64_t>(1, 4 * std::distance(Insts.begin(), Insts.end())));
+    Count.push_back(MBFI->getBlockFreq(&BB).getFrequency());
+    ChainSize.back() += Size.back();
+    ChainCount.back() = std::max(ChainCount.back(), Count.back());
+    Prev = &BB;
+  }
+  if (Start.size() < 3)
+    return false;
+  Start.push_back(Blocks.size());
+  SmallVector<EdgeCount, 0> Edges, Links;
+  DenseMap<std::pair<unsigned, unsigned>, unsigned> LinkIndex;
+  for (auto &BB : *F) {
+    unsigned Src = Index.lookup(&BB);
+    for (auto *Succ : BB.successors()) {
+      unsigned Dst = Index.lookup(Succ);
+      uint64_t N =
+          (MBFI->getBlockFreq(&BB) * MBPI->getEdgeProbability(&BB, Succ))
+              .getFrequency();
+      Edges.push_back({Src, Dst, N});
+      if (Chain[Src] == Chain[Dst])
+        continue;
+      auto Key = std::make_pair(Chain[Src], Chain[Dst]);
+      auto [It, Inserted] = LinkIndex.try_emplace(Key, Links.size());
+      if (Inserted)
+        Links.push_back({Key.first, Key.second, 0});
+      Links[It->second].count += N;
+    }
+  }
+  if (Links.empty())
+    return false;
+  auto Order = computeExtTspLayout(ChainSize, ChainCount, Links);
+  SmallVector<uint64_t, 0> Flat;
+  std::vector<const MachineBasicBlock *> Layout;
+  for (auto C : Order)
+    for (auto I = Start[C]; I < Start[C + 1]; ++I) {
+      Flat.push_back(I);
+      Layout.push_back(Blocks[I]);
+    }
+  if (calcExtTspScore(Flat, Size, Edges) <= calcExtTspScore(Size, Edges))
+    return false;
+  assignBlockOrder(Layout);
   return true;
 }
 

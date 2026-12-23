@@ -1,0 +1,11 @@
+from pathlib import Path
+from collections import Counter
+import subprocess as sp
+def addresses(p):
+    text=sp.check_output(['nm','-S',p],text=True)
+    return {line.split()[3]:int(line.split()[0],16)%64 for line in text.splitlines()
+            if len(line.split())==4 and line.split()[2] in ('t','T')}
+for f in sorted(Path('main').glob('*.so')):
+    a=addresses(f);b=addresses('frozen/'+f.name)
+    print(f,Counter((b[n]-a[n])%64 for n in a))
+    assert len(a)==len(b) and a==b

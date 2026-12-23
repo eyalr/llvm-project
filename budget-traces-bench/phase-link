@@ -1,0 +1,9 @@
+set -eu
+for v in "$@";do
+ for seed in ${SEEDS:-0 11 22 33 44 55 66 77};do
+ args=(-Wl,--no-call-graph-profile-sort)
+ tail=();if [[ $v == phase ]];then tail+=(shift.o);fi
+ if [[ $seed != 0 ]];then args+=("-Wl,--shuffle-sections=.text.*=$seed");fi
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs "${args[@]}" "$v"/{kernels,lz4,cJSON,hash,sqlite}.o "${tail[@]}" -lm -o "control/$v/$seed.so"
+ done
+done

@@ -1,0 +1,16 @@
+set -eu
+lang=$1
+cd w/out
+for key in text file;do
+  function get_size() {
+    if [[ $key == text ]];then size -A "$1" |awk '$1==".text"{print $2}';else stat -c%s "$1";fi
+  }
+  test "$(get_size "$lang-fit")" -le "$(get_size "$lang-main")"
+done
+ln -sf "$lang-main" "$lang-copy"
+cd ../..
+for cpu in 1 4;do
+ taskset -c "$cpu" python3 bench.py "$lang" 25 main fit copy >"$lang-$cpu.dat"
+done
+cat "$lang"-{1,4}.dat >"$lang.dat"
+python3 stats.py "$lang.dat" main fit copy >"$lang.txt"

@@ -1,0 +1,14 @@
+set -eu
+mkdir -p frozen
+for n in 8 40;do
+  printf '.section .layoutpad,"a"\n.zero %d\n' "$n" |clang -c -x assembler - -o frozen/pad$n.o
+done
+for ref in main/*.so;do
+ seed=$(basename "$ref" .so)
+ nm -n "$ref"|awk '$2~/^[tT]$/{print $3}' >frozen/$seed.order
+ n=8
+ if [[ $seed == 0 ]];then n=40;fi
+ clang -fuse-ld=lld -shared -Wl,-Bsymbolic,-z,defs,--no-call-graph-profile-sort,--symbol-ordering-file=frozen/$seed.order phase/{kernels,lz4,cJSON,hash,sqlite}.o frozen/pad$n.o -lm -o frozen/$seed.so
+done
+python3 gate.py frozen >frozen-sizes.txt
+python3 checkorder >frozen-addresses.txt

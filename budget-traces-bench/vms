@@ -1,0 +1,33 @@
+set -eu
+patch=$1
+root=$PWD
+rt=${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}
+mkdir -p w/out main fit
+for lang in lua py; do
+  o=$root/w/out/$lang-instrument
+  function build_vm() {
+    case $lang in
+      lua) clang -fuse-ld=lld -o "$o" lua/lua.o "$o.o" "$@" lua/liblua.a -lm -Wl,-E -ldl;;
+      py) sed "s| -o python | -o $o |;s|Python/ceval.o|$o.o $*|" pylink | (cd py;bash -e);;
+    esac
+  }
+  function compile_vm() {
+    case $lang in
+      py) (cd py;clang -O2 -g0 -march=znver4 -DNDEBUG -std=c11 -fvisibility=hidden -I./Include/internal -I./Include/internal/mimalloc -I. -I./Include -DPy_BUILD_CORE -c Python/ceval.c "$@");;
+      lua) (cd lua;clang -O3 -march=znver4 -DLUA_USE_LINUX -c lvm.c "$@");;
+    esac
+  }
+  compile_vm -fprofile-generate -o "$o.o"
+  build_vm -Wl,-u,__llvm_profile_runtime "$rt"
+  LLVM_PROFILE_FILE=$root/w/$lang.profraw bash exec "$lang" instrument train
+  llvm-profdata merge w/$lang.profraw -o w/$lang.profdata
+  compile_vm -fprofile-use="$root/w/$lang.profdata" -emit-llvm -o "$root/$lang.bc"
+  MODULES=$lang bash code main
+  MODULES=$lang python3 fit.py "$patch" main fit
+  for v in main fit;do
+    o=$root/w/out/$lang-$v
+    cp $v/$lang.o "$o.o"
+    build_vm
+    echo "$o" $(size -A "$o"|awk '$1==".text"{print $2}') $(stat -c%s "$o")
+  done
+done
