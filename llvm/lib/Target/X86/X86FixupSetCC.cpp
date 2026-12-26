@@ -36,11 +36,17 @@
 #include "X86.h"
 #include "X86InstrInfo.h"
 #include "X86Subtarget.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/Analysis/ProfileSummaryInfo.h"
+#include "llvm/CodeGen/LazyMachineBlockFrequencyInfo.h"
+#include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterClassInfo.h"
+#include "llvm/CodeGen/TargetSchedule.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace llvm;
 
@@ -61,6 +67,8 @@ public:
   bool runOnMachineFunction(MachineFunction &MF) override;
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<ProfileSummaryInfoWrapperPass>();
+    AU.addRequired<LazyMachineBlockFrequencyInfoPass>();
     AU.addPreserved<MachineRegisterClassInfoWrapperPass>();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
@@ -170,7 +178,66 @@ static bool fixupSetCC(MachineFunction &MF) {
   return Changed;
 }
 
-static bool fixupMovbeZExt(MachineFunction &MF) {
+// Reuse the address register just before a fork. The two PHIs must forward
+// it to the first byte access on both paths, possibly via a preheader.
+static cl::opt<bool> PrefetchIndirectAddress(
+    "x86-prefetch-indirect-address", cl::Hidden, cl::init(false),
+    cl::desc("Prefetch a hot indirect byte address before a control-flow fork"));
+
+static bool readsAddress(MachineBasicBlock *From, MachineBasicBlock *To,
+                         Register Addr) {
+  if (To->empty() && To->pred_size() == 1 && To->succ_size() == 1) {
+    From = To;
+    To = *To->succ_begin();
+  }
+  auto It = To->getFirstNonPHI();
+  if (It == To->end() || (It->getOpcode() != X86::CMP8mi &&
+                          It->getOpcode() != X86::MOVZX32rm8) ||
+      !It->hasOneMemOperand() || It->hasOrderedMemoryRef())
+    return false;
+  unsigned Base = It->getOpcode() == X86::CMP8mi ? 0 : 1;
+  if (!It->getOperand(Base).isReg() || It->getOperand(Base + 2).getReg() ||
+      !It->getOperand(Base + 3).isImm() || It->getOperand(Base + 3).getImm() ||
+      It->getOperand(Base + 4).getReg())
+    return false;
+  Register Ptr = It->getOperand(Base).getReg();
+  for (MachineInstr &Phi : To->phis()) {
+    if (Phi.getOperand(0).getReg() != Ptr)
+      continue;
+    for (unsigned I = 1; I + 1 < Phi.getNumOperands(); I += 2)
+      if (Phi.getOperand(I + 1).getMBB() == From)
+        return Phi.getOperand(I).getReg() == Addr &&
+               !Phi.getOperand(I).isUndef() && !Phi.getOperand(I).getSubReg();
+  }
+  return false;
+}
+
+static bool isIndirectFork(MachineInstr &MI, MachineRegisterInfo &MRI) {
+  auto *BB = MI.getParent();
+  if (BB->succ_size() != 2 || MI.isBundled() ||
+      !MI.getOperand(0).getReg().isVirtual())
+    return false;
+  auto *Ext = MI.getPrevNode();
+  if (!Ext || Ext->getOpcode() != TargetOpcode::SUBREG_TO_REG ||
+      Ext->getOperand(0).getReg() != MI.getOperand(2).getReg())
+    return false;
+  auto *Mask = Ext->getPrevNode();
+  if (!Mask || Mask->getOpcode() != X86::AND32rr ||
+      Mask->getOperand(0).getReg() != Ext->getOperand(1).getReg())
+    return false;
+  Register Limit = Mask->getOperand(2).getReg();
+  MachineInstr *Def = Limit.isVirtual() ? MRI.getVRegDef(Limit) : nullptr;
+  if (!Def || Def->getParent() == BB)
+    return false;
+  for (MachineBasicBlock *Succ : BB->successors())
+    if (!readsAddress(BB, Succ, MI.getOperand(0).getReg()))
+      return false;
+  return true;
+}
+
+static bool fixupMovbeZExt(
+    MachineFunction &MF, ProfileSummaryInfo *PSI,
+    function_ref<MachineBlockFrequencyInfo &()> GetBFI) {
   bool Changed = false;
   MachineRegisterInfo *MRI = &MF.getRegInfo();
   const X86Subtarget *ST = &MF.getSubtarget<X86Subtarget>();
@@ -179,8 +246,21 @@ static bool fixupMovbeZExt(MachineFunction &MF) {
 
   SmallVector<MachineInstr *, 4> ToErase;
 
+  const bool Enabled = PrefetchIndirectAddress && PSI && PSI->hasProfileSummary() && ST->is64Bit() &&
+                         MRI->isSSA() && !MF.getFunction().hasOptSize();
   for (auto &MBB : MF) {
     for (auto &MI : MBB) {
+      if (Enabled && MI.getOpcode() == X86::ADD64rr &&
+          isIndirectFork(MI, *MRI) && PSI->isHotBlock(&MBB, &GetBFI())) {
+        BuildMI(MBB, std::next(MI.getIterator()), MI.getDebugLoc(),
+                TII->get(X86::PREFETCHT0))
+            .addReg(MI.getOperand(0).getReg())
+            .addImm(1)
+            .addReg(0)
+            .addImm(0)
+            .addReg(0);
+        Changed = true;
+      }
       if (MI.getOpcode() != X86::MOVZX32rr16)
         continue;
 
@@ -246,14 +326,22 @@ static bool fixupMovbeZExt(MachineFunction &MF) {
 
 bool X86FixupSetCCLegacy::runOnMachineFunction(MachineFunction &MF) {
   bool Changed = fixupSetCC(MF);
-  Changed |= fixupMovbeZExt(MF);
+  auto *PSI = &getAnalysis<ProfileSummaryInfoWrapperPass>().getPSI();
+  Changed |= fixupMovbeZExt(MF, PSI, [&]() -> MachineBlockFrequencyInfo & {
+    return getAnalysis<LazyMachineBlockFrequencyInfoPass>().getBFI();
+  });
   return Changed;
 }
 
 PreservedAnalyses X86FixupSetCCPass::run(MachineFunction &MF,
                                          MachineFunctionAnalysisManager &MFAM) {
   bool Changed = fixupSetCC(MF);
-  Changed |= fixupMovbeZExt(MF);
+  auto *PSI = MFAM.getResult<ModuleAnalysisManagerMachineFunctionProxy>(MF)
+                  .getCachedResult<ProfileSummaryAnalysis>(
+                      *MF.getFunction().getParent());
+  Changed |= fixupMovbeZExt(MF, PSI, [&]() -> MachineBlockFrequencyInfo & {
+    return MFAM.getResult<MachineBlockFrequencyAnalysis>(MF);
+  });
   return Changed ? getMachineFunctionPassPreservedAnalyses()
                        .preserveSet<CFGAnalyses>()
                  : PreservedAnalyses::all();
