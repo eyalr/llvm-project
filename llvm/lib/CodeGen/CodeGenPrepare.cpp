@@ -445,10 +445,78 @@ bool CodeGenPrepare::run(Function &F, FunctionAnalysisManager &AM) {
   return _run(F);
 }
 
+// Try to start the indirect access before the branch that selects its
+// consumer. Never speculate the dependent load itself.
+static cl::opt<bool> PrefetchIndirectLoop(
+    "x86-prefetch-indirect-loop", cl::Hidden, cl::init(false),
+    cl::desc("Prefetch a hot loop's indirect byte address before a fork"));
+
+static bool feedsByteLoad(GetElementPtrInst *Ptr, BasicBlock *From,
+                          BasicBlock *To) {
+  // Look through one empty preheader. Require an actual first access
+  // on each arm rather than an arbitrary transitive pointer use.
+  if (To->getSinglePredecessor() == From && To->size() == 1 &&
+      To->getSingleSuccessor()) {
+    From = To;
+    To = To->getSingleSuccessor();
+  }
+  for (Instruction &I : *To) {
+    if (isa<PHINode, GetElementPtrInst>(I))
+      continue;
+    auto *Load = dyn_cast<LoadInst>(&I);
+    if (!Load || !Load->isSimple() || !Load->getType()->isIntegerTy(8))
+      return false;
+    Value *P = Load->getPointerOperand();
+    if (P == Ptr)
+      return true;
+    auto *Phi = dyn_cast<PHINode>(P);
+    return Phi && Phi->getParent() == To &&
+           Phi->getIncomingValueForBlock(From) == Ptr;
+  }
+  return false;
+}
+
+static bool prefetchIndirectLoop(Loop &L, ProfileSummaryInfo &PSI,
+                                 BlockFrequencyInfo &BFI) {
+  BasicBlock *BB = L.getHeader();
+  auto *Br = dyn_cast<CondBrInst>(BB->getTerminator());
+  if (!Br || !L.isLoopInvariant(Br->getCondition()))
+    return false;
+  auto *Ptr = dyn_cast_or_null<GetElementPtrInst>(Br->getPrevNode());
+  if (!Ptr || Ptr->getAddressSpace() || !Ptr->hasNUses(2) ||
+      Ptr->getNumIndices() != 1 ||
+      !Ptr->getSourceElementType()->isIntegerTy(8) ||
+      !L.isLoopInvariant(Ptr->getPointerOperand()))
+    return false;
+  Value *Offset, *Mask;
+  if (!match(Ptr->getOperand(1), m_And(m_Value(Offset), m_Value(Mask))) ||
+      !L.isLoopInvariant(Mask) || L.isLoopInvariant(Offset) ||
+      !PSI.isHotBlock(BB, &BFI))
+    return false;
+  Value *Byte;
+  if (!match(Offset, m_c_Or(m_Value(), m_ZExt(m_Value(Byte)))) ||
+      !isa<LoadInst>(Byte) || !Byte->getType()->isIntegerTy(8) ||
+      cast<LoadInst>(Byte)->getParent() != BB ||
+      !cast<LoadInst>(Byte)->isSimple() ||
+      !feedsByteLoad(Ptr, BB, Br->getSuccessor(0)) ||
+      !feedsByteLoad(Ptr, BB, Br->getSuccessor(1)))
+    return false;
+
+  IRBuilder<> B(Br);
+  Value *Addr = B.CreateFreeze(Ptr);
+  B.CreateIntrinsic(Intrinsic::prefetch, {Ptr->getType()},
+                    {Addr, B.getInt32(0), B.getInt32(3), B.getInt32(1)});
+  return true;
+}
+
 bool CodeGenPrepare::_run(Function &F) {
   bool EverMadeChange = false;
 
   OptSize = F.hasOptSize();
+  if (PrefetchIndirectLoop && !OptSize && PSI->hasProfileSummary() &&
+      TM->getTargetTriple().getArch() == Triple::x86_64)
+    for (Loop *L : LI->getLoopsInPreorder())
+      EverMadeChange |= prefetchIndirectLoop(*L, *PSI, *BFI);
   // Use the basic-block-sections profile to promote hot functions to .text.hot
   // if requested.
   if (Opts.bbsections_guided_section_prefix && BBSectionsProfileReader &&
