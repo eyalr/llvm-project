@@ -1,0 +1,11 @@
+set -eu
+for m in cJSON kernels hash lz4 sqlite;do
+ for exe in candidate;do
+  if [ "$exe" = candidate ];then dir=.;base=main;else dir=combo;base=old;fi
+  ./$exe -O3 -function-sections -relocation-model=pic -filetype=obj -verify-machineinstrs -x86-compact-address inputs/$m.bc -o checked.o
+  cmp checked.o $dir/w/candidate/$m.o
+  ./$exe -O3 -function-sections -relocation-model=pic -filetype=obj inputs/$m.bc -o checked.o
+  cmp checked.o w/$base/$m.o
+  echo "$m $exe PASS"
+ done
+done
