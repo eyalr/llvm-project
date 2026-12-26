@@ -33,6 +33,51 @@ using namespace llvm;
 #define DEBUG_TYPE FIXUPLEA_NAME
 
 STATISTIC(NumLEAs, "Number of LEA instructions created");
+static cl::opt<bool> EarlyAddress(
+    "x86-early-address", cl::Hidden, cl::init(false),
+    cl::desc("Start independent byte loads for hot address chains together"));
+
+// Clustering two loads after register allocation preserves the encoding and
+// memory order. Only cross a register shift independent of the second load.
+static void startAddressLoads(MachineInstr &Shift, const TargetRegisterInfo &TRI,
+                              ProfileSummaryInfo &PSI,
+                              MachineBlockFrequencyInfo &MBFI) {
+  auto *Hi = Shift.getPrevNode();
+  auto *Lo = Shift.getNextNode();
+  if (!Hi || !Lo || Hi->getOpcode() != X86::MOVZX32rm8 ||
+      Lo->getOpcode() != X86::MOVZX32rm8 || Shift.getOperand(2).getImm() != 8 ||
+      Shift.isBundled() || Lo->isBundled() || Hi->isBundled() ||
+      Shift.getFlags() || Lo->getFlags() || Lo->hasOrderedMemoryRef() ||
+      Shift.getNumOperands() != 4)
+    return;
+
+  auto *Merge = Lo->getNextNode();
+  auto *Mask = Merge ? Merge->getNextNode() : nullptr;
+  auto *Add = Mask ? Mask->getNextNode() : nullptr;
+  if (!Add || Merge->getOpcode() != X86::OR32rr ||
+      Mask->getOpcode() != X86::AND32rr || Add->getOpcode() != X86::ADD64rr)
+    return;
+  Register H = Shift.getOperand(0).getReg();
+  Register L = Lo->getOperand(0).getReg();
+  if (Hi->getOperand(0).getReg() != H || Shift.getOperand(1).getReg() != H ||
+      Merge->getOperand(2).getReg() != H || Merge->getOperand(1).getReg() != L ||
+      Mask->getOperand(1).getReg() != L ||
+      !TRI.regsOverlap(L, Add->getOperand(1).getReg()))
+    return;
+
+  for (const MachineOperand &MO : Lo->operands()) {
+    if (MO.isRegMask())
+      return;
+    if (MO.isReg() && MO.getReg() &&
+        (TRI.regsOverlap(MO.getReg(), H) ||
+         TRI.regsOverlap(MO.getReg(), X86::EFLAGS)))
+      return;
+  }
+  auto &MBB = *Shift.getParent();
+  if (PSI.isHotBlock(&MBB, &MBFI))
+    MBB.splice(Shift.getIterator(), &MBB, Lo->getIterator());
+}
+
 
 namespace {
 class FixupLEAsImpl {
@@ -269,12 +314,16 @@ bool FixupLEAsImpl::runOnMachineFunction(MachineFunction &MF) {
   TII = ST.getInstrInfo();
   TRI = ST.getRegisterInfo();
 
+  const bool Early = EarlyAddress && MBFI && PSI && PSI->hasProfileSummary() &&
+                     ST.is64Bit() && !MF.getFunction().hasOptSize();
   LLVM_DEBUG(dbgs() << "Start X86FixupLEAs\n";);
   for (MachineBasicBlock &MBB : MF) {
     // First pass. Try to remove or optimize existing LEAs.
     bool OptIncDecPerBB =
         OptIncDec || llvm::shouldOptimizeForSize(&MBB, PSI, MBFI);
     for (MachineBasicBlock::iterator I = MBB.begin(); I != MBB.end(); ++I) {
+      if (Early && I->getOpcode() == X86::SHL32ri)
+        startAddressLoads(*I, *TRI, *PSI, *MBFI);
       if (!isLEA(I->getOpcode()))
         continue;
 
