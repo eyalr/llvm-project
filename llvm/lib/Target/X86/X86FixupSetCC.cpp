@@ -181,7 +181,7 @@ static bool fixupSetCC(MachineFunction &MF) {
 // Reuse the address register just before a fork. The two PHIs must forward
 // it to the first byte access on both paths, possibly via a preheader.
 static cl::opt<bool> CompactAddress(
-    "x86-compact-address", cl::Hidden, cl::init(false),
+    "x86-balanced-address", cl::Hidden, cl::init(false),
     cl::desc("Prefetch a hot indirect byte address before a control-flow fork"));
 
 static bool readsAddress(MachineBasicBlock *From, MachineBasicBlock *To,
@@ -354,6 +354,10 @@ static bool tryFoldBytePair(MachineInstr &MI, const X86Subtarget &ST,
       .addReg(Reversed)
       .addImm(16)
       .setOperandDead(3);
+
+  // Layout experiment: restore the byte saved by this encoding on the
+  // measured target and keep the original offsets after the address add.
+  BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(X86::NOOP));
 
   // Issue the indexed hint independently of the integer add.
   BuildMI(MBB, *Add, Add->getDebugLoc(), TII.get(X86::PREFETCHT0))

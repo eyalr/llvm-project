@@ -1,4 +1,4 @@
-# RUN: llc -mtriple=x86_64-linux -x86-compact-address -run-pass=x86-fixup-setcc -verify-machineinstrs %s -o - | FileCheck %s
+# RUN: llc -mtriple=x86_64-linux -x86-balanced-address -run-pass=x86-fixup-setcc -verify-machineinstrs %s -o - | FileCheck %s
 # RUN: llc -mtriple=x86_64-linux -run-pass=x86-fixup-setcc -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=OFF
 # OFF-LABEL: name: hot
 # OFF-NOT: PREFETCHT0
@@ -54,6 +54,7 @@ body: |
   ; CHECK-LABEL: name: hot
   ; CHECK: MOVZX32rm16
   ; CHECK: BSWAP32r
+  ; CHECK: NOOP
   ; CHECK: PREFETCHT0
   ; CHECK: ADD64rr
   ; CHECK: RET
