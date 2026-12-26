@@ -1,0 +1,202 @@
+# RUN: llc -mtriple=x86_64-linux -x86-early-indexed-prefetch -run-pass=x86-fixup-leas -verify-machineinstrs %s -o - | FileCheck %s
+# RUN: llc -mtriple=x86_64-linux -run-pass=x86-fixup-leas -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=OFF
+# OFF-LABEL: name: hot
+# OFF-NOT: PREFETCHT0
+# OFF: RET
+--- |
+  define i32 @hot() !prof !40 { ret i32 0 }
+  define i32 @cold() !prof !41 { ret i32 0 }
+  define i32 @other_pointer() !prof !40 { ret i32 0 }
+  define i32 @volatile_load() !prof !40 { ret i32 0 }
+  define i32 @displaced() !prof !40 { ret i32 0 }
+  define i32 @unmasked() !prof !40 { ret i32 0 }
+  !llvm.module.flags = !{!3}
+  !3 = !{i32 1, !"ProfileSummary", !4}
+  !4 = !{!5, !6, !7, !8, !9, !10, !11, !12, !13, !14}
+  !5 = !{!"ProfileFormat", !"InstrProf"}
+  !6 = !{!"TotalCount", i64 25605564}
+  !7 = !{!"MaxCount", i64 2406667}
+  !8 = !{!"MaxInternalCount", i64 2406667}
+  !9 = !{!"MaxFunctionCount", i64 991280}
+  !10 = !{!"NumCounts", i64 26847}
+  !11 = !{!"NumFunctions", i64 1773}
+  !12 = !{!"IsPartialProfile", i64 0}
+  !13 = !{!"PartialProfileRatio", double 0.000000e+00}
+  !14 = !{!"DetailedSummary", !15}
+  !15 = !{!16, !17, !18, !19, !20, !21, !22, !23, !24, !25, !26, !27, !28, !29, !30, !31}
+  !16 = !{i32 10000, i64 2406667, i32 1}
+  !17 = !{i32 100000, i64 1120400, i32 2}
+  !18 = !{i32 200000, i64 991280, i32 4}
+  !19 = !{i32 300000, i64 597880, i32 7}
+  !20 = !{i32 400000, i64 366443, i32 12}
+  !21 = !{i32 500000, i64 208798, i32 23}
+  !22 = !{i32 600000, i64 125769, i32 38}
+  !23 = !{i32 700000, i64 105940, i32 69}
+  !24 = !{i32 800000, i64 80640, i32 93}
+  !25 = !{i32 900000, i64 16840, i32 152}
+  !26 = !{i32 950000, i64 6897, i32 257}
+  !27 = !{i32 990000, i64 2092, i32 521}
+  !28 = !{i32 999000, i64 100, i32 730}
+  !29 = !{i32 999900, i64 4, i32 2065}
+  !30 = !{i32 999990, i64 1, i32 3397}
+  !31 = !{i32 999999, i64 1, i32 3397}
+  !40 = !{!"function_entry_count", i64 500000}
+  !41 = !{!"function_entry_count", i64 0}
+  !42 = !{i32 1}
+...
+---
+name: hot
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: hot
+  ; CHECK: AND32rr
+  ; CHECK-NEXT: PREFETCHT0 $r11, 1, $r9, 0, $noreg
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = AND32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r9, 1, $noreg, 0, $noreg :: (load (s8))
+    RET 0, $eax
+...
+---
+name: cold
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: cold
+  ; CHECK: AND32rr
+  ; CHECK-NOT: PREFETCHT0
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = AND32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r9, 1, $noreg, 0, $noreg :: (load (s8))
+    RET 0, $eax
+...
+---
+name: other_pointer
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: other_pointer
+  ; CHECK: AND32rr
+  ; CHECK-NOT: PREFETCHT0
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = AND32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r11, 1, $noreg, 0, $noreg :: (load (s8))
+    RET 0, $eax
+...
+---
+name: volatile_load
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: volatile_load
+  ; CHECK: AND32rr
+  ; CHECK-NOT: PREFETCHT0
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = AND32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (volatile load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r9, 1, $noreg, 0, $noreg :: (volatile load (s8))
+    RET 0, $eax
+...
+---
+name: displaced
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: displaced
+  ; CHECK: AND32rr
+  ; CHECK-NOT: PREFETCHT0
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = AND32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r9, 1, $noreg, 1, $noreg :: (load (s8))
+    RET 0, $eax
+...
+---
+name: unmasked
+tracksRegLiveness: true
+body: |
+  ; CHECK-LABEL: name: unmasked
+  ; CHECK: XOR32rr
+  ; CHECK-NOT: PREFETCHT0
+  ; CHECK: ADD64rr
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $r9d, $edx, $r11, $bl
+    $r9d = XOR32rr $r9d, $edx, implicit-def dead $eflags, implicit-def $r9
+    $r9 = ADD64rr $r9, $r11, implicit-def dead $eflags
+    TEST8rr $bl, $bl, implicit-def $eflags
+    JCC_1 %bb.2, 4, implicit $eflags
+
+  bb.1:
+    liveins: $r9
+    CMP8mi $r9, 1, $noreg, 0, $noreg, 0, implicit-def $eflags :: (load (s8))
+    RET 0
+
+  bb.2:
+    liveins: $r9, $r11
+    $eax = MOVZX32rm8 $r9, 1, $noreg, 0, $noreg :: (load (s8))
+    RET 0, $eax
+...

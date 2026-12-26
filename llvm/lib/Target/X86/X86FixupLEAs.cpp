@@ -34,6 +34,63 @@ using namespace llvm;
 
 STATISTIC(NumLEAs, "Number of LEA instructions created");
 
+static cl::opt<bool> EarlyAddress(
+    "x86-early-indexed-prefetch", cl::Hidden, cl::init(false),
+    cl::desc("Start a hot dependent access in parallel with its address add"));
+
+// Match a masked offset added to a base just before a two-way branch.
+// Require the same byte to be accessed immediately on either edge.
+static void startAddressLoads(MachineInstr &Add, const X86InstrInfo &TII,
+                              ProfileSummaryInfo &PSI,
+                              MachineBlockFrequencyInfo &MBFI) {
+  auto &MBB = *Add.getParent();
+  auto *Mask = Add.getPrevNode();
+  if (!Mask || Mask->getOpcode() != X86::AND32rr || Add.isBundled() ||
+      MBB.succ_size() != 2 || Add.getFlags() || Add.getOperand(1).isUndef() ||
+      Add.getOperand(2).isUndef())
+    return;
+  const auto &TRI = *MBB.getParent()->getSubtarget().getRegisterInfo();
+  Register Index = Add.getOperand(1).getReg();
+  Register Base = Add.getOperand(2).getReg();
+  if (Index == X86::RSP || Base == X86::RSP ||
+      !TRI.regsOverlap(Mask->getOperand(0).getReg(), Index) ||
+      !X86::GR64RegClass.contains(Index) || !X86::GR64RegClass.contains(Base))
+    return;
+
+  auto *Test = Add.getNextNode();
+  auto *Jump = Test ? Test->getNextNode() : nullptr;
+  if (!Jump || Test->getOpcode() != X86::TEST8rr ||
+      Jump->getOpcode() != X86::JCC_1 || Jump->getNextNode())
+    return;
+
+  for (auto *Succ : MBB.successors()) {
+    if (Succ->empty())
+      return;
+    auto &Use = Succ->front();
+    if ((Use.getOpcode() != X86::MOVZX32rm8 && Use.getOpcode() != X86::CMP8mi) ||
+        Use.hasOrderedMemoryRef() || !Use.hasOneMemOperand() ||
+        (*Use.memoperands_begin())->getAddrSpace())
+      return;
+    unsigned B = Use.getOpcode() == X86::CMP8mi ? 0 : 1;
+    if (!Use.getOperand(B).isReg() || Use.getOperand(B).getReg() != Index ||
+        Use.getOperand(B).isUndef() || Use.getOperand(B + 2).getReg() ||
+        !Use.getOperand(B + 3).isImm() || Use.getOperand(B + 3).getImm() ||
+        Use.getOperand(B + 4).getReg())
+      return;
+  }
+  if (!PSI.isHotBlock(&MBB, &MBFI))
+    return;
+  // Both inputs are still live here. Using base + index lets the AGU
+  // issue the hint without waiting for the integer ALU result.
+  BuildMI(MBB, Add, Add.getDebugLoc(), TII.get(X86::PREFETCHT0))
+      .addReg(Base)
+      .addImm(1)
+      .addReg(Index)
+      .addImm(0)
+      .addReg(0);
+}
+
+
 namespace {
 class FixupLEAsImpl {
   enum RegUsageState { RU_NotUsed, RU_Write, RU_Read };
@@ -269,12 +326,16 @@ bool FixupLEAsImpl::runOnMachineFunction(MachineFunction &MF) {
   TII = ST.getInstrInfo();
   TRI = ST.getRegisterInfo();
 
+  const bool Early = EarlyAddress && MBFI && PSI && PSI->hasProfileSummary() &&
+                     ST.is64Bit() && !MF.getFunction().hasOptSize();
   LLVM_DEBUG(dbgs() << "Start X86FixupLEAs\n";);
   for (MachineBasicBlock &MBB : MF) {
     // First pass. Try to remove or optimize existing LEAs.
     bool OptIncDecPerBB =
         OptIncDec || llvm::shouldOptimizeForSize(&MBB, PSI, MBFI);
     for (MachineBasicBlock::iterator I = MBB.begin(); I != MBB.end(); ++I) {
+      if (Early && I->getOpcode() == X86::ADD64rr)
+        startAddressLoads(*I, *TII, *PSI, *MBFI);
       if (!isLEA(I->getOpcode()))
         continue;
 
