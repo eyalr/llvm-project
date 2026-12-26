@@ -1,0 +1,9 @@
+set -eu
+for s in 0 9113 9323 9461 9533 9697 9833 9967 10079 11003 11311 11579 11863 12037 12263 12503 12829;do
+ for v in main chosen;do
+  mkdir -p w/app-$s-$v-lib
+  ln -sf ../$s-$v.so w/app-$s-$v-lib/libbench.so
+ done
+done
+clang -O2 -DSQLITE_OMIT_LOAD_EXTENSION w/speedtest1.c -Lw/app-0-main-lib -lbench -lm -o w/speedtest
+taskset -c 5 python3 speed.py app >results/speed.txt
