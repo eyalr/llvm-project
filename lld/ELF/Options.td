@@ -16,6 +16,9 @@ multiclass BB<string name, string help1, string help2> {
   def no_ # NAME: Flag<["--"], "no-" # name>, HelpText<help2>;
 }
 
+defm hot_section_offset : EEq<"hot-section-offset",
+    "Preferred .text.hot entry offset (section:0|16|32|48) for x86-64">;
+
 // For options whose names are multiple letters, either one dash or
 // two can precede the option name except those that start with 'o'.
 class F<string name>: Flag<["--", "-"], name>;

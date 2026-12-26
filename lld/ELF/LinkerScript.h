@@ -469,6 +469,9 @@ public:
   // section descriptions. Multiple references allow for sections to spill from
   // one output section to another.
   llvm::DenseMap<llvm::CachedHashStringRef, SectionClassDesc *> sectionClasses;
+
+  // Desired entry offsets within 64-byte lines, keyed by hot section name.
+  llvm::DenseMap<StringRef, unsigned> hotOffsets;
 };
 
 } // end namespace lld::elf

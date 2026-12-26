@@ -1770,6 +1770,18 @@ static void readConfigs(Ctx &ctx, opt::InputArgList &args) {
   ctx.arg.passPlugins = args::getStrings(args, OPT_load_pass_plugins);
   ctx.arg.passPluginArgs = args::getStrings(args, OPT_pass_plugin_arg);
 
+  for (const auto *arg : args.filtered(OPT_hot_section_offset)) {
+    StringRef record = arg->getValue();
+    auto [key, value] = record.rsplit(':');
+    unsigned offset;
+    if (!key.starts_with(".text.hot.") || key == ".text.hot." ||
+        value.getAsInteger(10, offset) || offset >= 64 || offset % 16) {
+      Err(ctx) << "invalid --hot-section-offset: " << record;
+      continue;
+    }
+    ctx.script->hotOffsets[key] = offset;
+  }
+
   // Parse -mllvm options.
   for (const auto *arg : args.filtered(OPT_mllvm)) {
     parseClangOption(ctx, arg->getValue(), arg->getSpelling());

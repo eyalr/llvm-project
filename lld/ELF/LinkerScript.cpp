@@ -43,6 +43,40 @@ using namespace llvm::support::endian;
 using namespace lld;
 using namespace lld::elf;
 
+static bool movableText(const InputSection &s) {
+  return s.kind() == InputSection::Regular && s.type == SHT_PROGBITS &&
+         s.flags == (SHF_ALLOC | SHF_EXECINSTR) && s.addralign() == 16 &&
+         s.getSize() && s.name().starts_with(".text.") &&
+         s.dependentSections().empty();
+}
+
+// Search a bounded window. Every entry consumes its size rounded up to
+// 16 bytes because the untouched following section is also 16-aligned.
+// Rotating the window therefore preserves its end and all later addresses.
+static void placeHotSection(MutableArrayRef<InputSection *> rest, uint64_t dot,
+                            const DenseMap<StringRef, unsigned> &offsets) {
+  InputSection *hot = rest.front();
+  if (!hot->name().starts_with(".text.hot."))
+    return;
+  auto it = offsets.find(hot->name());
+  if (it == offsets.end() || !movableText(*hot))
+    return;
+  unsigned want = it->second;
+  uint64_t addr = alignTo(dot, 16);
+  if (addr % 64 == want)
+    return;
+  for (size_t i = 1; i <= 8 && i + 1 < rest.size(); ++i) {
+    InputSection *next = rest[i];
+    if (!movableText(*next) || offsets.contains(next->name()))
+      break;
+    addr += alignTo(next->getSize(), 16);
+    if (addr % 64 == want && movableText(*rest[i + 1])) {
+      std::rotate(rest.begin(), rest.begin() + 1, rest.begin() + i + 1);
+      return;
+    }
+  }
+}
+
 static bool isSectionPrefix(StringRef prefix, StringRef name) {
   return name.consume_front(prefix) && (name.empty() || name[0] == '.');
 }
@@ -1371,7 +1405,14 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
     // updates the output section size.
 
     auto &sections = cast<InputSectionDescription>(cmd)->sections;
-    for (InputSection *isec : sections) {
+    const bool tune = !hotOffsets.empty() && ctx.arg.emachine == EM_X86_64 &&
+                      !hasSectionsCommand && !ctx.arg.relocatable &&
+                      ctx.arg.symbolOrderingFile.empty() && sec->name == ".text";
+    for (size_t i = 0; i != sections.size(); ++i) {
+      if (tune)
+        placeHotSection(MutableArrayRef(sections).drop_front(i), dot,
+                        hotOffsets);
+      InputSection *isec = sections[i];
       assert(isec->getParent() == sec);
       if (isa<PotentialSpillSection>(isec))
         continue;
