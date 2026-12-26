@@ -1,0 +1,10 @@
+set -eu
+for m in kernels hash cJSON lz4 sqlite;do
+ for v in control candidate;do
+   args=()
+   if [ "$v" = candidate ];then args=(-x86-prefetch-indirect-loop);fi
+   ./$v -O3 -function-sections -relocation-model=pic -filetype=obj "${args[@]}" "$1/$m.bc" -o plain-$v.o
+ done
+ cmp plain-control.o plain-candidate.o
+ echo "$m PASS"
+done

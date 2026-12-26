@@ -1,0 +1,2 @@
+set -eo pipefail
+sed -n 's/^# RUN: //p' indirect.mir|sed "s@llc @./$1 @g;s/%s/indirect.mir/g"|bash -eo pipefail

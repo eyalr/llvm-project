@@ -1,0 +1,7 @@
+set -eu
+bash balance hold 7 & a=$!
+bash balance lookup 8 & b=$!
+taskset -c 2 python3 speed.py candidate >results/speed.txt & c=$!
+bash run candidate 4
+python3 validation.py candidate >results/mixed.txt
+wait "$a";wait "$b";wait "$c"
