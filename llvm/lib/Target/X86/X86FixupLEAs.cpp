@@ -34,6 +34,23 @@ using namespace llvm;
 
 STATISTIC(NumLEAs, "Number of LEA instructions created");
 
+// A tuning run can cap alignment padding for all hot functions, then
+// replay only the choices which survived independent layout trials.
+static cl::list<std::string> HotPadCaps(
+    "x86-hot-pad-cap", cl::Hidden,
+    cl::desc("Limit optional hot block alignment padding (function:bytes)"));
+
+static unsigned getHotPadCap(const MachineFunction &MF) {
+  for (StringRef Entry : HotPadCaps) {
+    auto [Name, Value] = Entry.rsplit(':');
+    unsigned Cap;
+    if ((Name == "*" || Name == MF.getName()) && !Value.getAsInteger(10, Cap) &&
+        Cap && Cap < 15)
+      return Cap;
+  }
+  return 0;
+}
+
 namespace {
 class FixupLEAsImpl {
   enum RegUsageState { RU_NotUsed, RU_Write, RU_Read };
@@ -269,8 +286,19 @@ bool FixupLEAsImpl::runOnMachineFunction(MachineFunction &MF) {
   TII = ST.getInstrInfo();
   TRI = ST.getRegisterInfo();
 
+  const unsigned PadCap = !HotPadCaps.empty() && MBFI && PSI &&
+                                  PSI->hasProfileSummary() && ST.is64Bit() &&
+                                  !MF.getFunction().hasOptSize()
+                              ? getHotPadCap(MF)
+                              : 0;
   LLVM_DEBUG(dbgs() << "Start X86FixupLEAs\n";);
   for (MachineBasicBlock &MBB : MF) {
+    // Only relax an existing, unconstrained default loop alignment.
+    if (PadCap && MBB.getAlignment() == Align(16) &&
+        !MBB.getMaxBytesForAlignment() && !MBB.isEHPad() &&
+        !MBB.hasAddressTaken() && PSI->isHotBlock(&MBB, MBFI))
+      MBB.setMaxBytesForAlignment(PadCap);
+
     // First pass. Try to remove or optimize existing LEAs.
     bool OptIncDecPerBB =
         OptIncDec || llvm::shouldOptimizeForSize(&MBB, PSI, MBFI);
