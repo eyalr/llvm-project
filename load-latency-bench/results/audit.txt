@@ -1,0 +1,48 @@
+hash byte identical
+cJSON byte identical
+kernels byte identical
+lz4 byte identical
+0 text delta 0 file delta 0 differing positions 146
+811 text delta 0 file delta 0 differing positions 146
+929 text delta 0 file delta 0 differing positions 146
+1021 text delta 0 file delta 0 differing positions 146
+1217 text delta 0 file delta 0 differing positions 146
+1321 text delta 0 file delta 0 differing positions 146
+1487 text delta 0 file delta 0 differing positions 146
+1559 text delta 0 file delta 0 differing positions 146
+2111 text delta 0 file delta 0 differing positions 146
+2221 text delta 0 file delta 0 differing positions 146
+2347 text delta 0 file delta 0 differing positions 146
+2441 text delta 0 file delta 0 differing positions 146
+2539 text delta 0 file delta 0 differing positions 146
+2687 text delta 0 file delta 0 differing positions 146
+2791 text delta 0 file delta 0 differing positions 146
+2837 text delta 0 file delta 0 differing positions 146
+main
+      b0:	4d 63 ca             	movsxd r9,r10d
+      b3:	47 0f b6 24 48       	movzx  r12d,BYTE PTR [r8+r9*2]
+      b8:	41 c1 e4 08          	shl    r12d,0x8
+      bc:	47 0f b6 4c 48 01    	movzx  r9d,BYTE PTR [r8+r9*2+0x1]
+      c2:	45 09 e1             	or     r9d,r12d
+      c5:	41 21 d1             	and    r9d,edx
+      c8:	4d 01 d9             	add    r9,r11
+      cb:	84 db                	test   bl,bl
+      cd:	74 0d                	je     dc <sqlite3BtreeTableMoveto+0xdc>
+      cf:	41 80 39 00          	cmp    BYTE PTR [r9],0x0
+      d3:	0f 88 f0 06 00 00    	js     7c9 <sqlite3BtreeTableMoveto+0x7c9>
+      d9:	49 ff c1             	inc    r9
+      dc:	45 0f b6 29          	movzx  r13d,BYTE PTR [r9]
+candidate
+      b0:	4d 63 ca             	movsxd r9,r10d
+      b3:	66 47 0f 38 f0 0c 48 	movbe  r9w,WORD PTR [r8+r9*2]
+      ba:	45 0f b7 c9          	movzx  r9d,r9w
+      be:	41 21 d1             	and    r9d,edx
+      c1:	43 0f 18 0c 0b       	prefetcht0 BYTE PTR [r11+r9*1]
+      c6:	4d 01 d9             	add    r9,r11
+      c9:	84 db                	test   bl,bl
+      cb:	74 0d                	je     da <sqlite3BtreeTableMoveto+0xda>
+      cd:	41 80 39 00          	cmp    BYTE PTR [r9],0x0
+      d1:	0f 88 f2 06 00 00    	js     7c9 <sqlite3BtreeTableMoveto+0x7c9>
+      d7:	49 ff c1             	inc    r9
+      da:	45 0f b6 29          	movzx  r13d,BYTE PTR [r9]
+      de:	45 84 ed             	test   r13b,r13b

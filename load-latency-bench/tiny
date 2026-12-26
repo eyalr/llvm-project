@@ -1,0 +1,5 @@
+set -eu
+awk -F, '$1==4096 && $2=="cell" {sum+=$4;slow+=$5} END{print "-x86-load-latency=sqlite3BtreeTableMoveto:109:"sum":"slow}' results/survey.csv >tiny.rsp
+./candidate -O3 -function-sections -relocation-model=pic -filetype=obj @tiny.rsp inputs/sqlite.bc -o tiny.o
+cmp tiny.o w/main/sqlite.o
+echo "4K profile matched main"

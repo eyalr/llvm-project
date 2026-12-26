@@ -1,0 +1,64 @@
+set -euo pipefail
+root=$PWD
+ln -sfn "$(realpath "$1")" control
+ln -sfn "$(realpath "$2")" previous
+ld=$(realpath -s "$3")
+ln -sfn "$(realpath "$4")" candidate
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p w/{main,candidate} instr results inputs
+cp sqlite3.h w/
+curl -fsSL https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.4/test/speedtest1.c -o w/speedtest1.c
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+mkdir -p w/old unprofiled
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c; do
+ m=$(basename "$f" .c)
+ clang -O3 -march=emeraldrapids -fPIC -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$f" -o unprofiled/$m.bc
+ cp "$m.bc" inputs/
+ ./control -O3 -function-sections -relocation-model=pic -filetype=obj inputs/$m.bc -o w/main/$m.o
+ ./previous -O3 -function-sections -relocation-model=pic -filetype=obj -x86-prefetch-indirect-loop inputs/$m.bc -o w/old/$m.o
+done
+bash links "$ld" old >/dev/null
+bash links2 "$ld" old >/dev/null
+bash test candidate
+./control -O3 -function-sections -relocation-model=pic inputs/sqlite.bc -o sqlite.s
+bash collect >collect.log 2>&1
+python3 profile.py
+python3 summarize.py >results/summary.txt
+python3 survey.py
+bash tiny >results/tiny.txt
+for m in sqlite hash lz4 kernels cJSON;do
+ ./candidate -O3 -function-sections -relocation-model=pic -filetype=obj @latency.rsp -verify-machineinstrs inputs/$m.bc -o w/candidate/$m.o
+done
+bash links "$ld" candidate >results/size
+bash links2 "$ld" candidate >>results/size
+while read -r seed rest;do
+ ln -sfn "$root/w/old-$seed-new.so" w/candidate-$seed-old.so
+ cmp w/candidate-$seed-main.so "$root/w/old-$seed-main.so"
+done <results/size
+bash verify >results/checks.txt
+bash plain unprofiled >results/plain.txt
+python3 audit.py >results/audit.txt
+bash launch
+python3 compile.py
+python3 report.py >results/final.txt
+python3 holdout.py 16 7 "$ld"
+python3 holdout.py 19 8 "$ld"
+python3 extra_report.py >results/extra.txt
+for path in . balanced; do
+ (
+ cd "$path"
+ if [ "$path" = balanced ];then ln -sfn ../w w;cp ../hold.c ../sqlite3.h .;fi
+ mkdir -p results
+ python3 paired.py 18 7
+ python3 paired.py 19 8
+ python3 paired_report.py >results/paired.txt
+ )
+done

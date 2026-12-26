@@ -1,0 +1,23 @@
+set -eu
+python3 instrument.py
+for site in cell index; do
+ clang -shared -fPIC -fuse-ld=lld -Wl,-Bsymbolic,-z,defs "$site.s" -lm -o "$site.so"
+done
+sed '/^int main(/,$d' hold.c >collect.c
+cat >>collect.c <<'END'
+int main(int argc,char **argv){
+ Lib l;init(&l,argv[1]);
+ void *h=dlopen(argv[1],RTLD_NOW);
+ unsigned *pairs=dlsym(h,"pairs"), *n=dlsym(h,"cnt"), *drops=dlsym(h,"drops"),*left=dlsym(h,"ticks_left");
+ for(int k=0;k<3;k++){
+  uint64_t sum=0;
+  for(int r=0;r<4;r++) bench(&l,k,r+5311);
+  *n=*drops=0;*left=91;
+  for(int r=0;r<100;r++) sum+=bench(&l,k,r+93281);
+  fprintf(stderr,"%s %d %u %u %lu\n",argv[1],k,*n,*drops,sum);
+  for(unsigned i=0;i<*n;i++)printf("%d,%u,%u\n",k,pairs[2*i],pairs[2*i+1]);
+ }
+}
+END
+clang -O2 collect.c -ldl -o collect-bin
+for site in cell index;do taskset -c 3 ./collect-bin ./$site.so >$site.csv;done
