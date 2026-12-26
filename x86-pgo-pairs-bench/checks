@@ -1,0 +1,13 @@
+set -eu
+mkdir -p plain
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c;do
+ m=$(basename "$f" .c)
+ ./candidate -O3 -function-sections -relocation-model=pic -filetype=obj -verify-machineinstrs inputs/$m.bc -o w/checked.o
+ cmp w/checked.o w/candidate/$m.o
+ clang -O3 -march=emeraldrapids -fPIC -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$f" -o plain/$m.bc
+ for v in control candidate;do
+  ./$v -O3 -function-sections -relocation-model=pic -filetype=obj plain/$m.bc -o plain/$v.o
+ done
+ cmp plain/control.o plain/candidate.o
+ echo "$m PASS"
+done

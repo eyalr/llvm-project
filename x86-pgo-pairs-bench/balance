@@ -1,0 +1,13 @@
+set -eu
+k=$1;cpu=$2
+seeds="2111 2221 2347 2441 2539 2687 2791 2837"
+if [[ $k == lookup ]];then seeds="0 811 929 1021 1217 1321 1487 1559";fi
+clang -Iw -O2 "$k.c" -ldl -o "w/$k-bin"
+mkdir -p "w/$k"
+for seed in $seeds;do
+ p=w/candidate-$seed
+ for order in 'main new old' 'new old main' 'old main new' 'old new main' 'main old new' 'new main old';do
+ set -- $order
+ taskset -c "$cpu" w/$k-bin "$p-$1.so" "$p-$2.so" "$p-$3.so" >w/$k/$seed-$1-$2-$3
+ done
+done

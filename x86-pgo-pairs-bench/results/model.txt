@@ -1,0 +1,53 @@
+
+
+Instruction Info:
+[1]: #uOps
+[2]: Latency
+[3]: RThroughput
+[4]: MayLoad
+[5]: MayStore
+[6]: HasSideEffects (U)
+
+[1]    [2]    [3]    [4]    [5]    [6]    Instructions:
+ 1      5     0.33    *                   movzbl	(%r8,%r9,2), %r12d
+ 1      5     0.33    *                   movzbl	1(%r8,%r9,2), %r9d
+ 1      1     0.50                        shll	$8, %r12d
+ 1      2     0.20                        orl	%r12d, %r9d
+ 3      7     0.50    *                   movbew	(%r8,%r9,2), %r9w
+ 1      1     0.20                        movzwl	%r9w, %r9d
+ 1      5     0.33    *                   movzwl	(%r8,%r9,2), %r9d
+ 1      2     0.20                        xorl	%r12d, %r9d
+ 1      1     0.20                        addl	%r12d, %r9d
+
+
+Resources:
+[0]   - SPRPort00
+[1]   - SPRPort01
+[2]   - SPRPort02
+[3]   - SPRPort03
+[4]   - SPRPort04
+[5]   - SPRPort05
+[6]   - SPRPort06
+[7]   - SPRPort07
+[8]   - SPRPort08
+[9]   - SPRPort09
+[10]  - SPRPort10
+[11]  - SPRPort11
+[12]  - SPRPortInvalid
+
+
+Resource pressure per iteration:
+[0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12]
+2.00   1.00   1.33   1.33    -     1.00   2.00    -      -      -     1.33   1.00    -
+
+Resource pressure by instruction:
+[0]    [1]    [2]    [3]    [4]    [5]    [6]    [7]    [8]    [9]    [10]   [11]   [12]   Instructions:
+ -      -     0.33   0.33    -      -      -      -      -      -     0.33    -      -     movzbl	(%r8,%r9,2), %r12d
+ -      -     0.33   0.33    -      -      -      -      -      -     0.33    -      -     movzbl	1(%r8,%r9,2), %r9d
+0.50    -      -      -      -      -     0.50    -      -      -      -      -      -     shll	$8, %r12d
+0.20   0.20    -      -      -     0.20   0.20    -      -      -      -     0.20    -     orl	%r12d, %r9d
+0.70   0.20   0.33   0.33    -     0.20   0.70    -      -      -     0.33   0.20    -     movbew	(%r8,%r9,2), %r9w
+0.20   0.20    -      -      -     0.20   0.20    -      -      -      -     0.20    -     movzwl	%r9w, %r9d
+ -      -     0.33   0.33    -      -      -      -      -      -     0.33    -      -     movzwl	(%r8,%r9,2), %r9d
+0.20   0.20    -      -      -     0.20   0.20    -      -      -      -     0.20    -     xorl	%r12d, %r9d
+0.20   0.20    -      -      -     0.20   0.20    -      -      -      -     0.20    -     addl	%r12d, %r9d

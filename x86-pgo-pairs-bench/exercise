@@ -1,0 +1,7 @@
+set -eu
+for cpu in emeraldrapids znver4;do
+ "$1" -mtriple=x86_64-linux-gnu -mcpu=$cpu -verify-machineinstrs -start-before=x86-fixup-setcc "$2" -filetype=obj -o "$cpu.o"
+ clang -O2 exhaustive.c "$cpu.o" -o exercise-$cpu
+ ./exercise-$cpu
+ echo "$cpu PASS"
+done

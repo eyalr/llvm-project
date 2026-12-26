@@ -1,0 +1,18 @@
+set -eu
+mkdir -p w/repeat
+sed 's/int r = -3; r < 21/int r = -3; r < 25/;s/r + 132/r + 1001/; /for (int i = 0; i < 3; i++)/{N;s/int i = 0; i < 3; i++)\n    for (int r/int i = 2; i < 3; i++)\n    for (int r/;P;D;}' hold.c >w/repeat.c
+grep -q 'int i = 2; i < 3;' w/repeat.c
+clang -O2 w/repeat.c -ldl -o w/repeat-bin
+function check_group() {
+ cpu=$1;shift
+ for seed in "$@";do
+  p=w/candidate-$seed
+  for order in 'old new main' 'main old new' 'new main old';do
+   set -- $order
+   taskset -c "$cpu" w/repeat-bin "$p-$1.so" "$p-$2.so" "$p-$3.so" >w/repeat/$seed-$1-$2-$3
+  done
+ done
+}
+check_group 2 2111 2347 2539 2791 & a=$!
+check_group 4 2221 2441 2687 2837
+wait "$a"
