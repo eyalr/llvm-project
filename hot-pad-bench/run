@@ -1,0 +1,18 @@
+set -eu
+orig=$1;cpu=$2
+mkdir -p w/$orig-runs
+for d in driver held;do
+ sed 's/for (int i = 0; i < (NBYTES/for (int i = 20; i < (NBYTES/' "$d.c" >"w/$orig-$d.c"
+ clang -O2 "w/$orig-$d.c" -ldl -o "w/$orig-$d"
+done
+for seed in 0 811 929 1021 1217 1321 1487 1559; do
+ p=w/$orig-$seed
+ cp $p-main.so $p-copy.so
+ for order in normal reverse;do
+  libs=($p-main.so $p-new.so $p-copy.so)
+  if [[ $order == reverse ]];then libs=($p-new.so $p-copy.so $p-main.so);fi
+  for d in driver held;do
+   taskset -c "$cpu" "w/$orig-$d" "${libs[@]}" <sqlite.c >w/$orig-runs/$seed-$order-$d.dat
+  done
+ done
+done

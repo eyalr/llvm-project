@@ -1,0 +1,7 @@
+from pathlib import Path
+s=Path('confirm.py').read_text().replace('--shuffle-sections','--no-call-graph-profile-sort,--shuffle-sections').replace('confirm.csv','paired.csv').replace('w/check','w/pair').replace("  shutil.copy",'''  for v in vs[:-1]:
+   names=sp.check_output(['nm','w/pair-'+v+'.so'],text=True)
+   for line in names.splitlines():
+    if line.split()[-1] in ['sqlite3VdbeExec','LZ4_compress_fast_extState','parse_value']:print(seed,v,line,flush=True)
+  shutil.copy''')
+exec(s)

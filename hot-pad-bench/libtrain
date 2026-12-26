@@ -1,0 +1,4 @@
+from pathlib import Path
+s=Path('train.py').read_text().replace('5923,6121,6361,6547,6763,6917,7177,7411','7639,7817,7901,8137,8233,8431,8623,8803')
+s=s.replace("vs=['main','cap1','cap4','cap8','cap12']","vs=['main','cap1','cap4','cap8']").replace("'w/'+v+'/'+m+'.o'","'w/'+(v if m in ('lz4','cJSON') else 'main')+'/'+m+'.o'").replace("results/train.csv","results/libs.csv").replace('i = 20; i < (NBYTES','i = 20; i < (NBYTES').replace("Path('w/train.c').write_text(s)","Path('w/libtrain.c').write_text(s.replace('8128 ? 28','8128 ? 23'))").replace("'w/train.c'","'w/libtrain.c'").replace("'w/train'","'w/libtrain'").replace("'w/'+v+'.so'","'w/lib'+v+'.so'").replace("'-c','2'","'-c','4'").replace("[32768,49152]","[24576,61440]").replace("k < 53","k < 113")
+exec(s)

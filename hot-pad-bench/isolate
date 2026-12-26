@@ -1,0 +1,6 @@
+set -eu
+for f in sqlite3_step sqlite3VdbeHalt sqlite3VdbeExec vdbeSorterSort;do
+ mkdir -p w/$f
+ ./candidate -O3 -function-sections -relocation-model=pic -filetype=obj "-x86-hot-pad-cap=$f:4" inputs/sqlite.bc -o w/$f/sqlite.o &
+done
+wait

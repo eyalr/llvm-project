@@ -1,0 +1,7 @@
+from pathlib import Path
+s=Path('confirm.py').read_text().replace('9113,9323,9461,9533,9697,9833,9967,10079','11003,11311,11579,11863,12037,12263,12503,12829').replace('--shuffle-sections','--no-call-graph-profile-sort,--shuffle-sections').replace('confirm.csv','stress.csv').replace('w/check','w/stress').replace("'-c','7'","'-c','8'").replace("17671","12000").replace("1171","913").replace("  shutil.copy",'''  for v in vs[:-1]:
+   names=sp.check_output(['nm','w/stress-'+v+'.so'],text=True)
+   for line in names.splitlines():
+    if line.split()[-1] in ['sqlite3VdbeExec','LZ4_compress_fast_extState','parse_value']:print(seed,v,line,flush=True)
+  shutil.copy''')
+exec(s)

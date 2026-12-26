@@ -1,0 +1,14 @@
+set -eu
+ld=$1
+for m in kernels cJSON lz4 hash sqlite;do
+ ./candidate -O3 -function-sections -relocation-model=pic -filetype=obj @layout.rsp inputs/$m.bc -o w/candidate/$m.o
+done
+for v in old candidate;do
+ bash links "$ld" "$v" >results/$v-size
+ bash links2 "$ld" "$v" >>results/$v-size
+done
+while read -r seed rest;do
+ ln -sfn old-$seed-new.so w/candidate-$seed-old.so
+ cmp w/candidate-$seed-main.so w/old-$seed-main.so
+done <results/candidate-size
+size w/{main,candidate,old}/*.o >results/objects.txt

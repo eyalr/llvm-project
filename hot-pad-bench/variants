@@ -1,0 +1,8 @@
+set -eu
+for cap in 1 4 8 12;do (
+ for m in hash lz4 cJSON kernels sqlite;do
+  ./candidate -O3 -function-sections -relocation-model=pic -filetype=obj "-x86-hot-pad-cap=*:$cap" inputs/$m.bc -o w/cap$cap/$m.o
+ done
+ ) & done
+wait
+size w/{main,cap*}/*.o

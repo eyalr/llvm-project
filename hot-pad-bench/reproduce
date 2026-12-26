@@ -1,0 +1,50 @@
+set -euo pipefail
+root=$PWD
+ln -sfn "$(realpath "$1")" control
+ln -sfn "$(realpath "$2")" candidate
+ld=$(realpath -s "$3")
+export PROFILE_RT="${PROFILE_RT:-$(clang -print-file-name=libclang_rt.profile-x86_64.a)}"
+mkdir -p w/{main,candidate} instr results inputs
+cp sqlite3.h w/
+curl -fsSL https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.4/test/speedtest1.c -o w/speedtest1.c
+bash download
+echo 'e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8  sqlite.c'|sha256sum -c -
+ln -sf ../src instr/src
+ln -sf ../kernels.c instr/kernels.c
+ln -sf ../sqlite.c instr/sqlite.c
+sed '/^int main(/,$d;s/12000/5297/g;s/913/757/g;s/b>128/b>230/g;s/limit 50/limit 19/g' driver.c >training.h
+cat kernels.c driver.c src/lz4.c src/cJSON.c >train.in
+bash instrument
+bash prepare
+mkdir -p w/{cap1,cap4,cap8,cap12} unprofiled
+for f in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c; do
+ m=$(basename "$f" .c)
+ clang -O3 -march=emeraldrapids -fPIC -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -emit-llvm -c "$f" -o unprofiled/$m.bc
+ cp "$m.bc" inputs/
+ ./control -O3 -function-sections -relocation-model=pic -filetype=obj inputs/$m.bc -o w/main/$m.o
+done
+ln -sfn candidate previous
+ln -sfn cap4 w/old
+bash check-mir candidate
+bash variants >results/training-size.txt
+python3 delta.py >results/functions.txt
+python3 train.py "$ld" >results/training-all.txt
+bash isolate
+python3 isolatetrain "$ld" >results/training-isolated.txt
+python3 libtrain "$ld" >results/training-libs.txt
+# Replay the fixed choices from the original tuning run.
+bash generate "$ld"
+bash verify >results/checks.txt
+bash plain unprofiled >results/plain.txt
+python3 audit.py >results/audit.txt
+bash launch
+python3 compile.py
+python3 report.py >results/final.txt
+python3 confirm.py "$ld"
+python3 analysis.py confirm >results/confirm.txt
+python3 stress "$ld" >results/locations.txt
+python3 analysis.py stress >results/stress.txt
+python3 paired_layout "$ld" >results/paired-locations.txt
+python3 analysis.py paired >results/paired.txt
+python3 single.py "$ld"
+python3 single_report.py >results/single.txt

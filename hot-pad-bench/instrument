@@ -1,0 +1,12 @@
+set -eu
+clang -O2 train.c -ldl -o train
+(
+cd instr
+for file in kernels.c src/hash.c src/lz4.c src/cJSON.c sqlite.c; do
+  clang -O3 -march=emeraldrapids -fPIC -fprofile-generate -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -c "$file" -o "$(basename "$file" .c)".o
+done
+clang -shared -fuse-ld=lld -Wl,-Bsymbolic,-u,__llvm_profile_runtime -o lib.so kernels.o lz4.o hash.o cJSON.o sqlite.o "${PROFILE_RT:-../linux/libclang_rt.profile-x86_64.a}" -lm
+)
+LLVM_PROFILE_FILE="$PWD/train.profraw" ./train ./instr/lib.so < train.in
+llvm-profdata merge train.profraw -o train.profdata
+llvm-profdata show --all-functions --counts --text train.profdata > counts.txt

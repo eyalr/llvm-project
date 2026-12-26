@@ -1,0 +1,4 @@
+from pathlib import Path
+s=Path('train.py').read_text()
+s=s.replace("vs=['main','cap1','cap4','cap8','cap12']","vs=['main','sqlite3_step','sqlite3VdbeHalt','sqlite3VdbeExec','vdbeSorterSort']").replace("'w/'+v+'/'+m+'.o'","'w/'+(v if m=='sqlite' else 'main')+'/'+m+'.o'").replace("results/train.csv","results/isolated.csv").replace("i = 20; i < (NBYTES","i = 25; i < (NBYTES")
+exec(s)
