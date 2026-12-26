@@ -36,11 +36,17 @@
 #include "X86.h"
 #include "X86InstrInfo.h"
 #include "X86Subtarget.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/Analysis/ProfileSummaryInfo.h"
+#include "llvm/CodeGen/LazyMachineBlockFrequencyInfo.h"
+#include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterClassInfo.h"
+#include "llvm/CodeGen/TargetSchedule.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace llvm;
 
@@ -61,6 +67,8 @@ public:
   bool runOnMachineFunction(MachineFunction &MF) override;
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<ProfileSummaryInfoWrapperPass>();
+    AU.addRequired<LazyMachineBlockFrequencyInfoPass>();
     AU.addPreserved<MachineRegisterClassInfoWrapperPass>();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
@@ -170,7 +178,212 @@ static bool fixupSetCC(MachineFunction &MF) {
   return Changed;
 }
 
-static bool fixupMovbeZExt(MachineFunction &MF) {
+// Experimental profiles use the machine block number from the same build.
+// Require at least 1024 samples and 5% slow observations at the fork.
+static cl::list<std::string> LoadLatency(
+    "x86-load-latency", cl::Hidden,
+    cl::desc("Measured indirect access: function:block:samples:slow"));
+
+static bool isSlowFork(const MachineBasicBlock &MBB) {
+  for (StringRef Record : LoadLatency) {
+    auto [Name, Fields] = Record.split(':');
+    if (Name != MBB.getParent()->getName())
+      continue;
+    unsigned Block, Samples, Slow;
+    if (Fields.consumeInteger(10, Block) || !Fields.consume_front(":") ||
+        Fields.consumeInteger(10, Samples) || !Fields.consume_front(":") ||
+        Fields.getAsInteger(10, Slow))
+      continue;
+    if (Block == unsigned(MBB.getNumber()) && Samples >= 1024 &&
+        Slow <= Samples && uint64_t(Slow) * 20 >= Samples)
+      return true;
+  }
+  return false;
+}
+
+static bool readsAddress(MachineBasicBlock *From, MachineBasicBlock *To,
+                         Register Addr) {
+  if (To->empty() && To->pred_size() == 1 && To->succ_size() == 1) {
+    From = To;
+    To = *To->succ_begin();
+  }
+  auto It = To->getFirstNonPHI();
+  if (It == To->end() || (It->getOpcode() != X86::CMP8mi &&
+                          It->getOpcode() != X86::MOVZX32rm8) ||
+      !It->hasOneMemOperand() || It->hasOrderedMemoryRef() ||
+      (*It->memoperands_begin())->getAddrSpace())
+    return false;
+  unsigned Base = It->getOpcode() == X86::CMP8mi ? 0 : 1;
+  if (!It->getOperand(Base).isReg() || It->getOperand(Base + 2).getReg() ||
+      !It->getOperand(Base + 3).isImm() || It->getOperand(Base + 3).getImm() ||
+      It->getOperand(Base + 4).getReg())
+    return false;
+  Register Ptr = It->getOperand(Base).getReg();
+  for (MachineInstr &Phi : To->phis()) {
+    if (Phi.getOperand(0).getReg() != Ptr)
+      continue;
+    for (unsigned I = 1; I + 1 < Phi.getNumOperands(); I += 2)
+      if (Phi.getOperand(I + 1).getMBB() == From)
+        return Phi.getOperand(I).getReg() == Addr &&
+               !Phi.getOperand(I).isUndef() && !Phi.getOperand(I).getSubReg();
+  }
+  return false;
+}
+
+static bool isIndirectFork(MachineInstr &MI, MachineRegisterInfo &MRI) {
+  auto *BB = MI.getParent();
+  if (BB->succ_size() != 2 || MI.isBundled() ||
+      !MI.getOperand(0).getReg().isVirtual())
+    return false;
+  auto *Ext = MI.getPrevNode();
+  if (!Ext || Ext->getOpcode() != TargetOpcode::SUBREG_TO_REG ||
+      Ext->getOperand(0).getReg() != MI.getOperand(2).getReg())
+    return false;
+  auto *Mask = Ext->getPrevNode();
+  if (!Mask || Mask->getOpcode() != X86::AND32rr ||
+      Mask->getOperand(0).getReg() != Ext->getOperand(1).getReg())
+    return false;
+  Register Limit = Mask->getOperand(2).getReg();
+  MachineInstr *Def = Limit.isVirtual() ? MRI.getVRegDef(Limit) : nullptr;
+  if (!Def || Def->getParent() == BB)
+    return false;
+  for (MachineBasicBlock *Succ : BB->successors())
+    if (!readsAddress(BB, Succ, MI.getOperand(0).getReg()))
+      return false;
+  return true;
+}
+
+static bool isSimpleByteLoad(const MachineInstr &MI) {
+  if (MI.getOpcode() != X86::MOVZX32rm8 || MI.getNumOperands() != 6 ||
+      MI.isBundled() || !MI.hasOneMemOperand())
+    return false;
+  const MachineMemOperand *MMO = *MI.memoperands_begin();
+  return MMO->isLoad() && !MMO->isStore() && !MMO->isAtomic() &&
+         !MMO->isVolatile() && !MMO->isNonTemporal() && !MMO->getAddrSpace() &&
+         MMO->getSize() == LocationSize::precise(1);
+}
+
+// Fold only contiguous instructions. No memory dependence analysis or
+// movement across another operation is needed. Match either
+//   load A, shift A, load B, combine
+// or
+//   load A, load B, shift A/B, combine.
+// The shifted and unshifted bytes are disjoint, so ADD, OR and XOR agree.
+static bool tryFoldBytePair(MachineInstr &MI, const X86Subtarget &ST,
+                            function_ref<bool()> IsHot) {
+  switch (MI.getOpcode()) {
+  default:
+    return false;
+  case X86::ADD32rr_DB:
+  case X86::ADD32rr:
+  case X86::OR32rr:
+  case X86::XOR32rr:
+    break;
+  }
+  MachineInstr *B = MI.getPrevNode();
+  if (!B || (B->getOpcode() != X86::MOVZX32rm8 &&
+             B->getOpcode() != X86::SHL32ri))
+    return false;
+  MachineInstr *Shift = B->getPrevNode();
+  MachineInstr *A = Shift ? Shift->getPrevNode() : nullptr;
+  if (B->getOpcode() == X86::SHL32ri)
+    std::swap(B, Shift);
+  if (!A || Shift->getOpcode() != X86::SHL32ri || MI.isBundled() ||
+      Shift->isBundled() || MI.getNumOperands() != 4 ||
+      Shift->getNumOperands() != 4 || !Shift->getOperand(2).isImm() ||
+      Shift->getOperand(2).getImm() != 8 ||
+      !MI.registerDefIsDead(X86::EFLAGS, nullptr) ||
+      !Shift->registerDefIsDead(X86::EFLAGS, nullptr) ||
+      !isSimpleByteLoad(*A) || !isSimpleByteLoad(*B))
+    return false;
+
+  // Require identical base, scale, index and segment and adjacent literal
+  // displacements. Exclude physical address registers and segment overrides.
+  for (unsigned I : {1u, 2u, 3u, 5u}) {
+    const auto &Op = A->getOperand(I);
+    if (!Op.isIdenticalTo(B->getOperand(I)))
+      return false;
+    if (I != 2 && (!Op.isReg() || Op.getSubReg() || Op.isUndef() ||
+                   B->getOperand(I).isUndef() ||
+                   (Op.getReg() && !Op.getReg().isVirtual())))
+      return false;
+  }
+  if (!A->getOperand(1).getReg() || A->getOperand(5).getReg() ||
+      !A->getOperand(4).isImm() || !B->getOperand(4).isImm() ||
+      !isInt<32>(A->getOperand(4).getImm()) ||
+      B->getOperand(4).getImm() != A->getOperand(4).getImm() + 1 ||
+      !isInt<32>(B->getOperand(4).getImm()))
+    return false;
+
+  auto &MF = *MI.getMF();
+  auto &MRI = MF.getRegInfo();
+  for (auto *Def : {A, B, Shift, &MI}) {
+    const auto &Dst = Def->getOperand(0);
+    if (!Dst.getReg().isVirtual() || Dst.getSubReg() ||
+        !MRI.hasOneNonDBGUse(Dst.getReg()))
+      return false;
+  }
+  Register First = A->getOperand(0).getReg();
+  Register Second = B->getOperand(0).getReg();
+  Register Shifted = Shift->getOperand(0).getReg();
+  Register Dst = MI.getOperand(0).getReg();
+  auto Uses = [](const MachineOperand &MO, Register R) {
+    return MO.isReg() && !MO.getSubReg() && !MO.isUndef() && MO.getReg() == R;
+  };
+  bool Swap = Uses(Shift->getOperand(1), First);
+  if (!Swap && !Uses(Shift->getOperand(1), Second))
+    return false;
+  Register Other = Swap ? Second : First;
+  if (!(Uses(MI.getOperand(1), Shifted) && Uses(MI.getOperand(2), Other)) &&
+      !(Uses(MI.getOperand(2), Shifted) && Uses(MI.getOperand(1), Other)))
+    return false;
+
+  auto *Mask = MI.getNextNode();
+  auto *Ext = Mask ? Mask->getNextNode() : nullptr;
+  auto *Add = Ext ? Ext->getNextNode() : nullptr;
+  if (!Swap || !Add || Add->getOpcode() != X86::ADD64rr ||
+      !isIndirectFork(*Add, MRI) || !Uses(Mask->getOperand(1), Dst) ||
+      !Add->getOperand(1).getReg().isVirtual() ||
+      Add->getOperand(1).isUndef() || Add->getOperand(2).isUndef() ||
+      Add->getOperand(1).getSubReg() || Add->getOperand(2).getSubReg() ||
+      !A->getOperand(3).getReg() || !ST.hasMOVBE() ||
+      !isSlowFork(*MI.getParent()) || !IsHot())
+    return false;
+
+  const X86InstrInfo &TII = *ST.getInstrInfo();
+  auto &MBB = *MI.getParent();
+  Register Index = Add->getOperand(2).getReg();
+  if (!Index.isVirtual() ||
+      !MRI.constrainRegClass(Index, &X86::GR64_NOSPRegClass))
+    return false;
+
+  // Use a byte-reversing load to pay for the indexed hint.
+  Register Word = MRI.createVirtualRegister(&X86::GR16RegClass);
+  auto Load = BuildMI(MBB, *A, A->getDebugLoc(), TII.get(X86::MOVBE16rm), Word);
+  for (unsigned I = 1; I != 6; ++I)
+    Load.add(A->getOperand(I));
+  Load.addMemOperand(MF.getMachineMemOperand(
+      MachinePointerInfo(), MachineMemOperand::MOLoad, 2, Align(1)));
+  BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(X86::MOVZX32rr16), Dst)
+      .addReg(Word);
+
+  // Issue the indexed hint independently of the integer add.
+  BuildMI(MBB, *Add, Add->getDebugLoc(), TII.get(X86::PREFETCHT0))
+      .addReg(Add->getOperand(1).getReg())
+      .addImm(1)
+      .addReg(Index)
+      .addImm(0)
+      .addReg(0);
+  for (Register Reg : {First, Second, Shifted})
+    MRI.markUsesInDebugValueAsUndef(Reg);
+  for (auto *Dead : {A, B, Shift, &MI})
+    Dead->eraseFromParent();
+  return true;
+}
+
+static bool fixupMovbeZExt(
+    MachineFunction &MF, ProfileSummaryInfo *PSI,
+    function_ref<MachineBlockFrequencyInfo &()> GetBFI) {
   bool Changed = false;
   MachineRegisterInfo *MRI = &MF.getRegInfo();
   const X86Subtarget *ST = &MF.getSubtarget<X86Subtarget>();
@@ -179,8 +392,17 @@ static bool fixupMovbeZExt(MachineFunction &MF) {
 
   SmallVector<MachineInstr *, 4> ToErase;
 
+  const bool FoldPairs = !LoadLatency.empty() && PSI && PSI->hasProfileSummary() &&
+                         ST->is64Bit() &&
+                         MRI->isSSA() && !MF.getFunction().hasOptSize();
   for (auto &MBB : MF) {
-    for (auto &MI : MBB) {
+    for (auto &MI : llvm::make_early_inc_range(MBB)) {
+      if (FoldPairs && tryFoldBytePair(MI, *ST, [&] {
+            return PSI->isHotBlock(&MBB, &GetBFI());
+          })) {
+        Changed = true;
+        continue;
+      }
       if (MI.getOpcode() != X86::MOVZX32rr16)
         continue;
 
@@ -246,14 +468,22 @@ static bool fixupMovbeZExt(MachineFunction &MF) {
 
 bool X86FixupSetCCLegacy::runOnMachineFunction(MachineFunction &MF) {
   bool Changed = fixupSetCC(MF);
-  Changed |= fixupMovbeZExt(MF);
+  auto *PSI = &getAnalysis<ProfileSummaryInfoWrapperPass>().getPSI();
+  Changed |= fixupMovbeZExt(MF, PSI, [&]() -> MachineBlockFrequencyInfo & {
+    return getAnalysis<LazyMachineBlockFrequencyInfoPass>().getBFI();
+  });
   return Changed;
 }
 
 PreservedAnalyses X86FixupSetCCPass::run(MachineFunction &MF,
                                          MachineFunctionAnalysisManager &MFAM) {
   bool Changed = fixupSetCC(MF);
-  Changed |= fixupMovbeZExt(MF);
+  auto *PSI = MFAM.getResult<ModuleAnalysisManagerMachineFunctionProxy>(MF)
+                  .getCachedResult<ProfileSummaryAnalysis>(
+                      *MF.getFunction().getParent());
+  Changed |= fixupMovbeZExt(MF, PSI, [&]() -> MachineBlockFrequencyInfo & {
+    return MFAM.getResult<MachineBlockFrequencyAnalysis>(MF);
+  });
   return Changed ? getMachineFunctionPassPreservedAnalyses()
                        .preserveSet<CFGAnalyses>()
                  : PreservedAnalyses::all();
