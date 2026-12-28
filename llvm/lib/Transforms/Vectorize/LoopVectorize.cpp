@@ -7670,7 +7670,7 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
                     VPWidenCallRecipe, VPWidenIntrinsicRecipe,
                     VPVectorPointerRecipe, VPVectorEndPointerRecipe,
                     VPHistogramRecipe, VPInterleaveRecipe,
-                    VPWidenCastRecipe, VPInstruction>) &&
+                    VPWidenCastRecipe, VPWidenRecipe, VPInstruction>) &&
         "Unexpected recipe");
     for (VPInstruction &VPI :
          make_early_inc_range(make_isa_range<VPInstruction>(*VPBB))) {
