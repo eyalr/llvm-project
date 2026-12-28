@@ -2,6 +2,8 @@
 
 [Compiler branch](https://github.com/eyalr/llvm-project/tree/simd/checked-byte-scans) · [Benchmarks and reproduction](check-bench/README.md) · [Compiler cost](check-compiler/README.md) · [Runtime verification](check-verify/README.md)
 
+**Which version should I try?** The measurements and full LLVM suite below cover [checked scans](https://github.com/eyalr/llvm-project/commit/106ef78ff48e7bde385c6e4f52ed0878545c9e35). The [additional experiments](#short-scans-and-mask-reuse) address the 31-byte regression. They are on separate branches. The final experimental build still has a reproducible three-byte slowdown against main, so the primary branch keeps the simpler bounds.
+
 ## Complete SQL queries and full traversal
 
 On [LLVM main at 91ad302a](https://github.com/llvm/llvm-project/commit/91ad302a31fe7cf7f7bf65fcb9acc9fc56aaf55b), the automatic transformation sped up a real SQLite query that runs `instr(lower(body), 'sqlite3_malloc')`. Each compiler built the unchanged SQLite amalgamation. The input was 7,732,847 bytes of SQLite source. Both builds and an independent oracle found the same 59 matching files and 193 matching lines. The case conversion comes from the [first compiler patch](https://github.com/eyalr/llvm-project/commit/b7b732ec9785af181a36706cfa8c051d02f16f52). The newer early-exit changes preserve that gain.
@@ -98,6 +100,53 @@ The newer build passed the same 1,123,527 runtime comparisons, all [295 targeted
 | **Total** | **1,922** | **1** | **403** |
 
 All 2,322 previously covered results matched. Four new tests passed, covering an atomic NAND operation, two atomic and volatile vectorizer cases and [indirect tail-call profiles](tip-validation/profgen.md). The existing RISC-V `legalizer-info-validation.mir` needs assertions and remained unsupported in this release build. We ran its two non-debug FileCheck commands separately for RV32 and RV64. Both passed. The two debug-only commands remain untested.
+
+## Short scans and mask reuse
+
+### Changes tested separately
+
+All measurements in this section use the same upstream changes through `91ad302a`. The reports call the checked compiler at `106ef78` “tuned” or “current”. There are two related experiments.
+
+* [Rounding the final vector](https://github.com/eyalr/llvm-project/commit/547d240351c7afeb9c8d571ce1833563789ce0a3) lets a narrow set of profiled scans read a complete vector when the trip count falls short of a vector boundary. LLVM must prove the rounded extent is readable, restrict the address and loop shape, and prove the arithmetic safe. It freezes the loaded bytes, drops metadata that would make unwarranted promises about padding and checks that the first hit is inside the logical input. A hit in padding follows the no-match exit. See the [initial IR probe](padded-probe/README.md), [compiler measurements](rounded-bench/README.md) and [guard-page tests](rounded-verify/README.md).
+* [Reusing the mask](https://github.com/eyalr/llvm-project/commit/8bbbb4e8fc5f2c6264cb8742adb6491274f838c6) lets InstCombine find the first matching byte from an existing scalar bitcast of a fixed vector of predicates. It checks the data layout, legal integer width, dominance and absence of poison at the use, and preserves the zero-input behavior. On these AVX2 scans the result uses `vpmovmskb` and `tzcnt`. This saved 48 bytes in the bounded Git function and 51 bytes in JSONB relative to rounding alone. We also built the [standalone fold](https://github.com/eyalr/llvm-project/commit/36115581fc9c780736f1e3f41f283efb005fd0d8) directly on checked scans. See the [mask probe](mask-probe/README.md), [two compiler builds](mask-bench/README.md) and [scalar oracle](mask-verify/README.md).
+
+The combined variant slowed two-byte Git inputs. The [final experimental commit](https://github.com/eyalr/llvm-project/commit/0b5ecaa325bcab688fedfbbe7a098859f44234d6) keeps up to two bytes scalar. After a first-byte test this leaves at most one more byte to classify. This version is confined to [simd/rounded-byte-scans-experiment](https://github.com/eyalr/llvm-project/tree/simd/rounded-byte-scans-experiment).
+
+### What improved and what still regressed
+
+The [final comparison](tiny-bench/README.md) covers 58 late-trained controlled cases and 10 mixed-profile holdouts. The rows below use the 25-pair confirmation for two and three bytes and the initial seven paired rounds for the longer controls. Each speedup compares the two-byte-cutoff build with the specified reference. Intervals are paired 95% bootstrap estimates on fixed inputs. The short initial runs were noisy and the intervals do not adjust for testing multiple cases.
+
+| Late-hit training, bounded scanner | Speedup vs main | Speedup vs checked scans | Median peak RSS in KiB, main → experiment |
+| --- | ---: | ---: | ---: |
+| [Git, 2 bytes, last hit](tiny-bench/threshold-repeat-results.json) | 0.93× (0.76–1.06) | 1.17× (1.02–1.30) | 780 → 780 |
+| [Git, 2 bytes, no hit](tiny-bench/threshold-repeat-results.json) | 1.04× (0.94–1.12) | 1.01× (0.94–1.24) | 776 → 780 |
+| [Git, 3 bytes, last hit](tiny-bench/three-byte-repeat-results.json) | 0.88× (0.84–0.93) | 1.02× (0.94–1.09) | 780 → 780 |
+| [Git, 31 bytes, last hit](tiny-bench/late-results.json) | 4.50× (3.06–5.31) | 4.62× (4.56–5.09) | 776 → 776 |
+| [JSONB, 31 bytes, last hit](tiny-bench/late-results.json) | 4.67× (3.93–7.22) | 6.00× (5.45–9.01) | 776 → 780 |
+| [Git, 32 bytes, last hit](tiny-bench/late-results.json) | 2.16× (1.94–3.91) | 0.54× (0.51–0.72) | 776 → 776 |
+| [JSONB, 33 bytes, no hit](tiny-bench/late-results.json) | 3.61× (3.00–4.09) | 0.68× (0.63–0.79) | 776 → 780 |
+
+The 31-byte results reverse the losses in the primary build. The three-byte Git loss against main persisted on repetition. Several 32- and 33-byte controls lost to checked scans even though they beat main. The late-trained executable contains 3,413 bytes of code and 1,343 bytes of read-only data, up 368 and 240 bytes vs main, respectively. Both sections are 32 bytes smaller than in checked scans. These controls measure the extracted functions, with the hit position chosen deliberately. They do not estimate whole-program Git or SQLite speedups.
+
+The same [full SQLite objects and executables](tiny-bench/sqlite-hashes.json) came out of all three mask builds. We [repeated the SQL search](mask-sql/README.md) with the combined compiler. One row per file retained a 1.27× speedup vs main (1.14–1.34). The per-line result was inconclusive at 1.00× (0.87–1.16). The mask change saved 64 bytes of code and 32 bytes of read-only data vs checked scans. No further whole-query speedup was established. In the [query planner test](sql-order/README.md), the changed function shrank by 54 bytes. All eight query plans matched. The 40-term prefix test reached the changed instructions and its confidence interval included parity. Some short queries varied even though they did not reach the changed instructions.
+
+### Validation and reproduction of the experiments
+
+The last experimental compiler passed 2,517,995 runtime comparisons. These include the three primary harnesses above, 65,028 guarded rounded-scan checks and 1,329,440 comparisons with the scalar mask oracle. [Targeted llvm-lit results](tiny-bench/llvm-lit.md) cover LoopVectorize, InstCombine, SandboxVectorizer, RISC-V GlobalISel and llvm-profgen. There were 3,886 passes, 404 unsupported, one expected failure and zero unexpected results. The large `trunc-extractelement.ll` test ran on its own. The standalone mask build had 4,290 targeted results because it omits the padded-loop test. These experimental builds received targeted testing only. The complete suite figures above apply to the primary branch.
+
+For the experiments start with the five primary commits listed below applied over `91ad302a`. Fetch the two branches from the fork. For the rounded series cherry-pick `547d240351c7afeb9c8d571ce1833563789ce0a3`, `8bbbb4e8fc5f2c6264cb8742adb6491274f838c6` and `0b5ecaa325bcab688fedfbbe7a098859f44234d6` in that order. Stop after each pick to reproduce the intermediate builds. For the standalone mask build start at the same five-commit primary state and cherry-pick only `36115581fc9c780736f1e3f41f283efb005fd0d8` from [simd/reuse-byte-mask-experiment](https://github.com/eyalr/llvm-project/tree/simd/reuse-byte-mask-experiment).
+
+The mask probe uses the first rounded compiler, before the fold. To generate its two reference inputs, put that build's tools and library on the path and use the [same prepared training data](check-bench/README.md). Run the commands below in Bash, then follow [the probe instructions](mask-probe/README.md).
+
+```bash
+mkdir -p "$ROUND_LOGS"
+profile="$EARLY_BENCH_BUILD/x86-64-v3/profiles/late-ir/merged.profdata"
+flags=(-O3 -march=x86-64-v3 -gline-tables-only -fno-discard-value-names
+       -fno-pic -fno-pie -DNDEBUG -fprofile-use="$profile"
+       -mllvm -enable-padded-byte-scans)
+clang "${flags[@]}" -emit-llvm -S "$EARLY_BENCH_BUILD/src/kernels.c" -o "$ROUND_LOGS/smoke.ll"
+clang "${flags[@]}" -c "$EARLY_BENCH_BUILD/src/kernels.c" -o "$ROUND_LOGS/probe.o"
+```
 
 ## Reproduce from a clean checkout
 

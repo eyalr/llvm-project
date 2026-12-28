@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Measure the AVX2 movemask-reuse diagnostic with existing records and process CPU timers."""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import struct
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prepared_check_bench", type=Path)
+    parser.add_argument("small_records", type=Path)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--cpu", type=int, default=5)
+    parser.add_argument("--pairs", type=int, default=7)
+    parser.add_argument("--target-ms", type=int, default=65)
+    args = parser.parse_args()
+    os.sched_setaffinity(0, {args.cpu})
+
+    root = Path(__file__).resolve().parents[1]
+    probe = runpy.run_path(str(root / "check-crossover" / "run.py"))
+    bench = runpy.run_path(str(root / "early-bench" / "run.py"))
+    variants = ("main", "round", "mask")
+    lengths = (31, 33, 2, 3, 4, 7, 4096)
+    binaries = {v: args.build / f"{v}.scan" for v in variants}
+    source_digests = (args.build / "input-digests").read_text().splitlines()
+    report = {
+        "cpu_model": bench["cpu_model"](), "affinity": sorted(os.sched_getaffinity(0)),
+        "requested_pairs": args.pairs, "target_ms_per_variant": args.target_ms,
+        "inputs": dict(zip(("profile", "driver", "rounded_lib", "post_o3_fragment"), source_digests)),
+        "size_bytes": {v: bench["sizes"](b) for v, b in binaries.items()}, "cases": [],
+    }
+
+    for length in lengths:
+        for kernel in ("git", "json"):
+            for hit in ("last", "none"):
+                tag = f"n{length}" if length < 4096 else "long"
+                name = f"{kernel}-{tag}-{hit}"
+                mode = f"{kernel}-bounded"
+                record_dir = args.small_records if length in (2, 3, 4) else args.prepared_check_bench
+                records = record_dir / f"{name}.records"
+                entries = struct.unpack_from("<I", records.read_bytes())[0]
+                counts = {}
+                for v, binary in binaries.items():
+                    estimated = bench["calibrate"](binary, mode, records, args.target_ms * 1_000_000)
+                    counts[v] = max(entries, estimated // entries * entries)
+                expected = {
+                    n: bench["measure"](binaries[variants[1]], mode, records, n)["timed_digest"]
+                    for n in set(counts.values())
+                }
+                pairs, normalized = [], []
+                for round_index in range(args.pairs):
+                    shift = (len(report["cases"]) + round_index) % len(variants)
+                    order = variants[shift:] + variants[:shift]
+                    if round_index % 2:
+                        order = order[::-1]
+                    points = {v: bench["measure"](binaries[v], mode, records, counts[v]) for v in order}
+                    if len({m["digest"] for m in points.values()}) != 1 or any(
+                        points[v]["timed_digest"] != expected[counts[v]] for v in variants
+                    ):
+                        raise SystemExit(f"{name}: digest mismatch")
+                    pairs.append({"order": order, **points})
+                    normalized.append({
+                        v: {"process_cpu_ns": points[v]["process_cpu_ns"] / counts[v]}
+                        for v in variants
+                    })
+                stats = {
+                    f"{new}_vs_{old}": bench["paired_stats"](normalized, old, new)
+                    for new, old in ((variants[1], "main"), (variants[2], "main"),
+                                     (variants[2], variants[1]))
+                }
+                report["cases"].append({
+                    "corpus": name, "length": length, "hit": hit, "operation": mode,
+                    "counts": counts, "records_sha256": probe["sha256"](records),
+                    "timed_digest_by_count": expected, "summary": stats, "pairs": pairs,
+                })
+                args.report.write_text(json.dumps(report, indent=2) + "\n")
+                print(name, *(round(x["cpu_speedup"], 3) for x in stats.values()), flush=True)
+
+
+if __name__ == "__main__":
+    main()

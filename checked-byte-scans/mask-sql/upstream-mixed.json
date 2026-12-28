@@ -1,0 +1,344 @@
+{
+  "baseline": "upstream",
+  "patched": "combined",
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+  "affinity": [
+    6
+  ],
+  "target_ms": 175,
+  "pairs_requested": 15,
+  "cases_requested": 1,
+  "sizes_bytes": {
+    "sqlite-query": {
+      "baseline": {
+        "elf_file": 2904240,
+        "elf_text": 1159046,
+        "elf_rodata": 92954,
+        "library_object_text": 1157809,
+        "library_object_rodata": 95495,
+        "library_functions": {
+          "jsonAppendString": 747,
+          "jsonParseFuncArg": 2019,
+          "lowerFunc": 458,
+          "upperFunc": 456
+        },
+        "optimized_bitcode_sha256": null,
+        "object_sha256": "be34e2173bf1e9c42d338ded32dae5a924408ad7f6f9f9d6e4188f55c7a629c7"
+      },
+      "patched": {
+        "elf_file": 2908480,
+        "elf_text": 1159622,
+        "elf_rodata": 93210,
+        "library_object_text": 1158385,
+        "library_object_rodata": 95775,
+        "library_functions": {
+          "jsonAppendString": 747,
+          "jsonParseFuncArg": 2019,
+          "lowerFunc": 776,
+          "upperFunc": 772
+        },
+        "optimized_bitcode_sha256": null,
+        "object_sha256": "1f6ff92b62ff8d564e562f742a100fbd563a9a797455552be1e7a5d9ead36fc6"
+      }
+    }
+  },
+  "compilation": {
+    "sqlite-query": {
+      "baseline": {},
+      "patched": {}
+    }
+  },
+  "all_byte_validation": {},
+  "cases": [
+    {
+      "library": "sqlite-query",
+      "operation": "query",
+      "corpus": "mixed",
+      "iterations": 64,
+      "summary": {
+        "baseline_cpu_ns": 83738505,
+        "patched_cpu_ns": 84981466,
+        "cpu_speedup_median": 1.1298235355502753,
+        "cpu_speedup_bootstrap_95pct": [
+          0.7767964798153252,
+          1.5005760639964576
+        ],
+        "baseline_peak_rss_kib": 2596,
+        "patched_peak_rss_kib": 2596
+      },
+      "pairs": [
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 202953055,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 103528328,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 76202624,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 72310937,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 68299425,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 87924478,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 74886645,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 112373107,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 138727396,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 114291432,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 105837633,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 216363542,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 100236233,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 165568174,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 77056756,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 117270651,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 93222295,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 164937262,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 84981466,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 82593832,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 72279480,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 63974132,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 63544102,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 71643163,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 74185247,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 63600337,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "patched",
+            "baseline"
+          ],
+          "patched": {
+            "process_cpu_ns": 65099007,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "baseline": {
+            "process_cpu_ns": 83738505,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        },
+        {
+          "order": [
+            "baseline",
+            "patched"
+          ],
+          "baseline": {
+            "process_cpu_ns": 75675294,
+            "peak_rss_kib": 2596,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          },
+          "patched": {
+            "process_cpu_ns": 97457378,
+            "peak_rss_kib": 2600,
+            "digest": "562f40fcbe220eba",
+            "timed_digest": "cd89477152e7087a"
+          }
+        }
+      ]
+    }
+  ]
+}
