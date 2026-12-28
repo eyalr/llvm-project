@@ -1,0 +1,95 @@
+# Profiled byte scans with a first-byte check and merged buffer bounds
+
+[Compiler branch](https://github.com/eyalr/llvm-project/tree/simd/checked-byte-scans) · [Benchmarks and reproduction](check-bench/README.md) · [Compiler cost](check-compiler/README.md) · [Runtime verification](check-verify/README.md)
+
+**The main new result is a 3.03× speedup over the earlier SIMD compiler in an extracted SQLite JSONB scanner that copies into a local array.** The test used 82 held-out records of length 32–55, with 30 distinct strings and no strings shared with training. With a profile covering all string lengths, the three compilers produced the same executable. The complete SQLite API also showed no clear end-to-end change.
+
+## Compiler changes
+
+1. [First-byte check](https://github.com/eyalr/llvm-project/commit/f16793dedf5cf65c83019207f9625ddee57d2b61). A late-hit profile can be a poor predictor of how a scan will start on new data. On the vector path LLVM can test the scalar first byte before setting up SIMD. If it continues, the vector loop starts at its original index, keeping a full vector at 32 bytes on this target. The check is limited to cheap, read-only, two-block scan headers with supported instructions. It preserves exit values and excludes freeze, observable loads, size-optimized functions and unsupported plans.
+2. [Merged bounds](https://github.com/eyalr/llvm-project/commit/f8de9bea1b9ccce1ba3dde8fac7946e1f9bc35e2). Paths produced by specializing a memcpy can establish a readable range without a single obvious loop guard. When a profiled byte classifier has exactly one outstanding source load, LLVM can use path-sensitive range information at the preheader. It requires a stable nonzero count, a zero-based unit-stride byte index and a buffer provably readable over the whole inferred interval. A profile alone never establishes memory safety.
+3. [Require a recorded early exit for the first-byte check](https://github.com/eyalr/llvm-project/commit/106ef78ff48e7bde385c6e4f52ed0878545c9e35). The first build slowed the bounded CITM and Twitter scans by doing an extra check that never succeeded during training. The final change omits the check when the early-exit edge has zero weight. The SIMD loop and its exit remain. The [profile evidence](check-crossover/profile-weights.json) shows why the average loop length alone was a poor discriminator.
+
+## Measured output on AMD EPYC 9V74
+
+Values above 1× mean less process CPU time per operation. Parent refers to [9fe45e8](https://github.com/eyalr/llvm-project/commit/9fe45e895922ef5fabaaea11b29797e16ac1a874) built with the same upstream changes. Intervals are paired bootstrap 95% intervals. Peak RSS is the median per process, in KiB. The size columns compare the complete linked benchmark executable against upstream and include all scanner functions in that build. A positive number means the section grew. Rows sharing one binary share its size change.
+
+| Input and profile | Speedup vs main (95% interval) | Speedup vs parent (95% interval) | RSS main → final | Δ .text | Δ .rodata |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [CITM local buffer, ≥32-byte training and test](check-bench/tuned-real-distinct32-ir-results.json) | 3.08× (3.04–3.12) | 3.03× (2.96–3.21) | 980 → 980 | +48 B | +144 B |
+| [CITM bounded array, same profile and test](check-bench/tuned-real-distinct32-ir-results.json) | 3.59× (3.23–3.62) | 1.00× (0.96–1.04) | 980 → 980 | +48 B | +144 B |
+| [CITM local buffer, all lengths](check-bench/final-real-all-ir-results.json) | Identical ELF | Identical ELF | 2,068 → 2,068 | 0 B | 0 B |
+| [Git patch lines, bounded array](check-bench/tuned-real-ir-results.json) | 0.84× (0.77–1.14) | 0.99× (0.92–1.07) | 1,932 → 1,932 | 0 B | +144 B |
+| [Twitter strings, bounded array](check-bench/tuned-real-twitter-ir-results.json) | 6.53× (6.01–7.12) | Identical ELF | 668 → 668 | +48 B | +144 B |
+| [Full SQLite, CITM, no profile](check-bench/tuned-sqlite-upstream-repeat-results.json) | 1.02× (0.99–1.05) | Identical ELF | 3,184 → 3,184 | +640 B | +288 B |
+| [Full SQLite, held-out CITM, IR PGO](check-bench/tuned-sqlite-mixed-ir-results.json) | Identical ELF | Identical ELF | 1,988 → 1,988 | 0 B | 0 B |
+
+The wrapper measurements use the original Git or SQLite loop body. The local-buffer measurement includes the checked copy into a 4,096-byte stack array. The bounded wrapper exposes the same readable extent through a C static array parameter. The full SQLite measurement runs prepared `json_valid(?1,8)` calls against an unchanged amalgamation. In the unprofiled full application the previous branch already accounted for all size differences. The final and parent binaries were identical with and without IR PGO.
+
+The distinct CITM experiment used 103 unique training values and 30 unique test values. All-length training used 204 unique training values and 52 unique test values, with 353 test records. The older occurrence split shared 49 of its 56 test records with training. Its [results](check-bench/tuned-real-ir-results.json) serve as a diagnostic only. The Twitter holdout contains only five distinct strings. The 320 Git records come from held-out patch fixtures and can repeat common lines. Bootstrap intervals measure timing variability on these fixed inputs. They do not estimate variation across applications.
+
+## Profile mismatches and remaining regressions
+
+| Controlled workload trained on late hits | Speedup vs main | Speedup vs parent |
+| --- | ---: | ---: |
+| [Git, 4,096 bytes, first hit](check-bench/final-late-long-results.json) | 1.06× (0.70–1.35) | 1.54× (1.09–1.77) |
+| [JSONB, 4,096 bytes, first hit](check-bench/final-late-long-results.json) | 1.28× (1.04–1.45) | 2.20× (1.75–2.49) |
+| [Git, 31 bytes, last hit](check-bench/tuned-n31-late-upstream-repeat-results.json) | 0.68× | 1.31× |
+| [JSONB, 31 bytes, last hit](check-bench/tuned-n31-late-upstream-repeat-results.json) | 0.71× | 1.08× |
+| [Git, 32 bytes, last hit](check-bench/repeat-single-vector-results.json) | 3.48× | 0.96× |
+| [Git, 33 bytes, last hit](check-bench/repeat-single-vector-results.json) | 2.93× | 0.91× |
+| [JSONB, 32 bytes, no hit](check-bench/repeat-single-vector-results.json) | 5.03× | 0.89× |
+
+The new check runs only on the vector edge. With long-scan training, both SIMD compilers retain a one-byte scalar loop below 32 bytes. Upstream unrolls Git eight ways and JSONB four ways on the 31-byte test. [Removing the runtime-unroll restriction](check-probes/README.md) left Git unchanged and grew the JSONB function from 262 to 432 bytes. [Checking for two full vectors at runtime](check-crossover/README.md) lost about half the 32-byte first-hit throughput and did not reliably recover the Git late-hit cost. Neither experiment is in the compiler. A no-hit profile also omits the precheck if future data turns out to hit immediately.
+
+The late-trained scanner executable contains 400 additional bytes of code and 272 additional bytes of read-only data vs main. The extra check accounts for 96 additional code bytes vs the parent across that executable. The late-trained Git and JSONB bounded functions grew by 17 and 35 bytes respectively vs the parent. In the distinct CITM build the local JSONB function grew by 9 bytes vs the parent and the bounded function was unchanged.
+
+## Build and measurement details
+
+The upstream comparison was pinned to [llvm/llvm-project at c0d4a97f](https://github.com/llvm/llvm-project/commit/c0d4a97f991185906495e98afd967911d9efbd83). The fork retains the original branch ancestry. Its first two patches start at [d79044f](https://github.com/llvm/llvm-project/commit/d79044f545fd3c332dcc5b283621ba84d77ced6e). For the measurements and full test run, the feature patches were applied over the pinned upstream changes. These are incremental LLVM 24 release builds with assertions disabled. They reuse unchanged components of snapshot `204332915b12`. Changed LLVM translation units were rebuilt, including the RISC-V selector and updated floating-point analysis sources. This is a local Linux x86-64 test. Arm validation covers compilation and machine verification only.
+
+| LLVM build | Shared library SHA-256 |
+| --- | --- |
+| Upstream | `09e63dbfde74d9d0ba3620c90cf2d5d9099148bd1301098bd0b0b68d0753e9b1` |
+| Parent | `b6f4e5d2ff36c5276188eab3a17bcada41d239a558b94b537a0fb21a07464e10` |
+| Initial first-byte and bounds build | `0e7f26d39b96785792d1687fd491e17a2d8c100274c1c6ba59db3d63a2eab7ca` |
+| Final | `858db6bf7d4d809cce8c9aa0258645ea588b7e35e05e7e58bb57a79a56b665dd` |
+
+The benchmark uses O3, x86-64-v3, shared training profiles and the same upstream code generator. [Object and executable hashes](check-bench/tuned-scanner-hashes.json) show that the last tuning change left the no-profile, first-hit, late-hit, mixed and all-length scanner modes byte-identical to the previous measurement build. We used the timed runs from those exact binaries, rebuilt and timed the three changed scanner modes, and tested both complete SQLite builds. The runner times identical executables once per round. Independent programs rotate order, including an alternating schedule for two distinct executables. [Compiler-side measurements](check-compiler/README.md) are separate from the runtime results.
+
+## Correctness and test coverage
+
+The final compiler passed 1,123,527 runtime comparisons. The [first-byte and merged-bounds harness](check-verify/README.md) covers 79,620 cases including live-outs, guard pages and the end of the readable range. The [early-exit harness](early-verify/run.sh) covers 805,571 cases across six byte classes. The [full traversal and alias harness](verify/run.sh) covers 238,336 AVX2, AVX-512 and overlap cases.
+
+The complete LLVM regression suite had [70,879 distinct tests](check-verify/llvm-lit.json), with 68,558 passes, 158 expected failures, 2,163 unsupported and zero unexpected outcomes. The [coverage comparison](check-verify/lit-coverage.json) found all 70,876 prior statuses unchanged and three new passes. Tests were run with llvm-lit in groups because the available scratch filesystem could not hold all test inputs and outputs together. Three tests killed under memory pressure passed when rerun individually. One register-allocation test timed out when the split left its AMDGPU input unstaged. Restoring that fixture resolved it. All four reruns used the same final compiler. The aggregate includes each test once.
+
+All [89 LLVM unit-test executables](check-verify/UNIT-RESULTS.md) ran. There were 13,214 passes, 18 skips and five failures. The five `raw_socket_streamTest` cases returned `Operation not permitted` on this host. Replaying the exact tests against upstream, the parent and the final LLVM libraries produced the same five failures in each. The full per-suite totals match the prior run. The OpenMP test translation unit that initially ran out of memory compiled on a serial retry, and all 1,623 frontend unit tests passed.
+
+## Reproduce from a clean checkout
+
+The compiler-only branch is `simd/checked-byte-scans`. To reproduce the matched base, start with upstream `c0d4a97f`, fetch the fork branch, then cherry-pick the commits below in order. Stop after the second pick for the parent build. Upstream itself needs no picks.
+
+```bash
+git fetch https://github.com/eyalr/llvm-project.git simd/checked-byte-scans
+git cherry-pick b7b732ec9785af181a36706cfa8c051d02f16f52 \
+  9fe45e895922ef5fabaaea11b29797e16ac1a874 \
+  f16793dedf5cf65c83019207f9625ddee57d2b61 \
+  f8de9bea1b9ccce1ba3dde8fac7946e1f9bc35e2 \
+  106ef78ff48e7bde385c6e4f52ed0878545c9e35
+cmake -G Ninja -S llvm -B build -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_ENABLE_PROJECTS=clang -DLLVM_INCLUDE_TESTS=ON \
+  -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON
+ninja -C build clang check-llvm
+```
+
+Use a separate build tree for each compiler. The conventional command above runs the LLVM suite. Test counts can differ with enabled targets, host capabilities, tool versions and optional dependencies. The measurements here cover LLVM core, with Clang as the frontend for benchmarks. The other monorepo projects have separate suites.
+
+From the evidence directory, pass the final build's absolute bin directory to the three runtime checks.
+
+```bash
+CHECK_VECTORIZATION=1 ./check-verify/run.sh "$LLVM_BIN"
+./early-verify/run.sh "$LLVM_BIN"
+./verify/run.sh "$LLVM_BIN" all
+```
+
+The last command needs AVX2 and AVX-512BW/VL. Use its `auto` mode for a narrower host. Follow the [benchmark setup](check-bench/README.md) to build the scanner and full application with the same training profiles and driver.
