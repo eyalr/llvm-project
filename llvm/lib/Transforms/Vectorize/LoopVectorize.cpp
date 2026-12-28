@@ -5744,6 +5744,27 @@ void FirstByteCheck::insertOnVectorPath(Loop &L, BasicBlock &VectorPH,
 }
 
 namespace {
+/// Recognize directives before the vectorizer adds its own runtime-unroll hint.
+static bool hasRemainderUnrollDirective(const Loop &L,
+                                       bool AllowRuntimeDisable = false) {
+  if (hasDisableAllTransformsHint(&L))
+    return true;
+  MDNode *LoopID = L.getLoopID();
+  return LoopID && any_of(drop_begin(LoopID->operands()), [&](const MDOperand &Op) {
+    auto *Node = dyn_cast_or_null<MDNode>(Op.get());
+    if (!Node || !Node->getNumOperands())
+      return false;
+    auto *Name = dyn_cast_or_null<MDString>(Node->getOperand(0));
+    if (!Name)
+      return false;
+    StringRef Key = Name->getString();
+    if (AllowRuntimeDisable && Key == "llvm.loop.unroll.runtime.disable")
+      return false;
+    return Key.starts_with("llvm.loop.unroll.") ||
+           Key.starts_with("llvm.loop.unroll_and_jam.");
+  });
+}
+
 /// The original scalar count, before the vector loops change its resume values.
 struct TinyByteCount {
   PHINode *IV;
@@ -5752,6 +5773,7 @@ struct TinyByteCount {
   Instruction *Update;
   Value *TripCount;
   CondBrInst *ZeroGuard;
+  bool CanUnrollRemainder;
   SmallVector<Instruction *, 9> Body;
 
   static std::optional<TinyByteCount>
@@ -5759,6 +5781,8 @@ struct TinyByteCount {
 
   void redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT,
                       ScalarEvolution &SE);
+
+  void enableBoundedRemainderUnroll(Loop &L, ScalarEvolution &SE);
 };
 } // namespace
 
@@ -5811,7 +5835,10 @@ TinyByteCount::get(Loop &L, const LoopVectorizationLegality &Legal) {
   if (Result->getIncomingValueForBlock(Header) != Update)
     return std::nullopt;
 
-  TinyByteCount Tiny{IV, Count, Result, Update, TripCount, ZeroGuard, {}};
+  bool CanUnrollRemainder = !hasRemainderUnrollDirective(L) &&
+                           !findOptionMDForLoop(&L, "llvm.loop.estimated_trip_count");
+  TinyByteCount Tiny{IV, Count, Result, Update, TripCount, ZeroGuard,
+                     CanUnrollRemainder, {}};
   for (Instruction &I : *Header) {
     if (&I == IV || &I == Count || &I == Step || &I == Latch ||
         &I == Latch->getCondition() || isa<DbgInfoIntrinsic>(I))
@@ -5927,6 +5954,89 @@ void TinyByteCount::redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT
   IRBuilder<>(Bypass).CreateBr(Bypass->getSuccessor(1));
   Bypass->eraseFromParent();
   DT.applyUpdates(Updates);
+  if (CanUnrollRemainder)
+    enableBoundedRemainderUnroll(L, SE);
+}
+
+/// Expose the scalar loop's bound to the unroller without changing its address
+/// induction or the tiny path. Validate both incoming paths to the remainder.
+void TinyByteCount::enableBoundedRemainderUnroll(Loop &L, ScalarEvolution &SE) {
+  using namespace PatternMatch;
+  BasicBlock *Header = L.getHeader();
+  BasicBlock *Preheader = L.getLoopPreheader();
+  auto *Latch = dyn_cast<CondBrInst>(Header->getTerminator());
+  Value *NextIV = IV->getIncomingValueForBlock(Header);
+  if (!Preheader || !Latch || Latch->getSuccessor(1) != Header ||
+      hasRemainderUnrollDirective(L, /*AllowRuntimeDisable=*/true) ||
+      !match(NextIV, m_c_Add(m_Specific(IV), m_One())) ||
+      !match(Latch->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(NextIV),
+                            m_Specific(TripCount))))
+    return;
+
+  auto *Start = dyn_cast<PHINode>(IV->getIncomingValueForBlock(Preheader));
+  if (!Start || Start->getParent() != Preheader ||
+      Start->getNumIncomingValues() != 2)
+    return;
+
+  bool HasMainExit = false, HasEpilogueExit = false;
+  for (unsigned I = 0; I != Start->getNumIncomingValues(); ++I) {
+    BasicBlock *Pred = Start->getIncomingBlock(I);
+    auto *Branch = dyn_cast<CondBrInst>(Pred->getTerminator());
+    Value *Rounded = Start->getIncomingValue(I);
+    Value *Remainder;
+    if (!Branch ||
+        !match(Rounded, m_Sub(m_Specific(TripCount), m_Value(Remainder))))
+      return;
+
+    auto EnterIfNonzeroRemainder = [&](CondBrInst *Check, BasicBlock *Dest) {
+      return Check && Check->getSuccessor(1) == Dest &&
+             Check->getSuccessor(0) != Dest &&
+             match(Check->getCondition(),
+                   m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(TripCount),
+                                  m_Specific(Rounded)));
+    };
+    if (match(Remainder, m_c_And(m_Specific(TripCount), m_SpecificInt(3))) &&
+        EnterIfNonzeroRemainder(Branch, Preheader)) {
+      HasEpilogueExit = true;
+      continue;
+    }
+
+    // At the main exit, the remainder is nonzero (the middle block's check)
+    // and less than four (the check that bypasses the vector epilogue).
+    BasicBlock *MainMiddle = Pred->getSinglePredecessor();
+    if (!match(Remainder, m_c_And(m_Specific(TripCount), m_SpecificInt(15))) ||
+        Branch->getSuccessor(0) != Preheader ||
+        Branch->getSuccessor(1) == Preheader ||
+        !match(Branch->getCondition(),
+               m_SpecificICmp(ICmpInst::ICMP_ULT, m_Specific(Remainder),
+                              m_SpecificInt(4))) ||
+        !MainMiddle ||
+        !EnterIfNonzeroRemainder(
+            dyn_cast<CondBrInst>(MainMiddle->getTerminator()), Pred))
+      return;
+    HasMainExit = true;
+  }
+  if (!HasMainExit || !HasEpilogueExit)
+    return;
+
+  SE.forgetLoop(&L);
+  auto *Ty = cast<IntegerType>(TripCount->getType());
+  IRBuilder<> PreheaderBuilder(Preheader->getTerminator());
+  Value *Length = PreheaderBuilder.CreateAnd(TripCount, ConstantInt::get(Ty, 3),
+                                              "tail.length");
+  auto *Step = PHINode::Create(Ty, 2, "tail.step", Header->getFirstNonPHIIt());
+  Step->addIncoming(ConstantInt::get(Ty, 0), Preheader);
+  IRBuilder<> Builder(Latch);
+  Value *Next = Builder.CreateNUWAdd(Step, ConstantInt::get(Ty, 1), "tail.next");
+  Step->addIncoming(Next, Header);
+  Latch->setCondition(Builder.CreateICmpUGE(Next, Length, "tail.done"));
+
+  // Allow the unroller to use the proven upper bound. Do not force unrolling,
+  // so that a pipeline with unrolling disabled still retains the loop.
+  LLVMContext &Ctx = Header->getContext();
+  L.setLoopID(makePostTransformationMetadata(
+      Ctx, L.getLoopID(), {"llvm.loop.unroll.runtime.disable"}, {}));
 }
 
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
@@ -9002,6 +9112,12 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       LVP.getCostModel().usesEfficientByteCount() && !Checks.hasChecks() &&
       !UserVF.isVector() && !UserIC)
     TinyCount = TinyByteCount::get(*L, LVL);
+  if (TinyCount)
+    TinyCount->CanUnrollRemainder &=
+        BestPlan.getEffectiveVF(VF.Width) == VF.Width &&
+        EpiPlan->getEffectiveVF(EpiPlan->getSingleVF()) == EpiPlan->getSingleVF() &&
+        !BestPlan.requiresScalarEpilogue() && !EpiPlan->requiresScalarEpilogue() &&
+        !BestPlan.hasTailFolded() && !EpiPlan->hasTailFolded();
 
   // Destroy the cost model before executing any plan, so that code generation
   // cannot rely on cost-modeling decisions.

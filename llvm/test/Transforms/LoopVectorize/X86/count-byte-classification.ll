@@ -16,6 +16,9 @@
 ; RUN: opt -passes='default<O3>' -mtriple=x86_64-unknown-linux-gnu \
 ; RUN:   -mcpu=x86-64-v3 -verify-each -vplan-verify-each -S %s \
 ; RUN:   | FileCheck %s --check-prefix=TINY-O3
+; RUN: opt -passes='default<O3>' -disable-loop-unrolling -mtriple=x86_64-unknown-linux-gnu \
+; RUN:   -mcpu=x86-64-v3 -verify-each -vplan-verify-each -S %s \
+; RUN:   | FileCheck %s --check-prefix=TINY-NO-UNROLL
 
 @sane_ctype = dso_local local_unnamed_addr constant <{ [128 x i8], [128 x i8] }> <{ [128 x i8] c"@@@@@@@@@AA@@A@@@@@@@@@@@@@@@@@@\01   \10   \10\10\08\10  \10 \02\02\02\02\02\02\02\02\02\02     \08 \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\08\08\80\10  \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\10\10\80 @", [128 x i8] zeroinitializer }>, align 16
 @crosses_bit = internal constant <{ [24 x i8], [14 x i8], [18 x i8], [14 x i8], [186 x i8] }> <{ [24 x i8] zeroinitializer, [14 x i8] c"\02\02\02\02\02\02\02\02\02\02\02\02\02\02", [18 x i8] zeroinitializer, [14 x i8] c"\04\04\04\04\04\04\04\04\04\04\04\04\04\04", [186 x i8] zeroinitializer }>, align 1
@@ -363,15 +366,30 @@ define i64 @count_tiny_alnum(ptr readonly %src, i64 noundef %n) {
 ; TINY:         load <4 x i8>
 ; TINY:       vec.epilog.scalar.ph:
 ; TINY-NOT:     scalar.tiny
+; TINY:         [[LENGTH:%.*]] = and i64 %n, 3
 ; TINY:         br label %loop
 ; TINY:       loop:
+; TINY:         [[STEP:%.*]] = phi i64 [ 0, %vec.epilog.scalar.ph ], [ [[NEXT:%.*]], %loop ]
 ; TINY:         load i8, ptr %{{[^,]+}}, align 1, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; TINY:         [[NEXT]] = add nuw i64 [[STEP]], 1
+; TINY:         [[END:%.*]] = icmp uge i64 [[NEXT]], [[LENGTH]]
+; TINY:         br i1 [[END]], label %{{[^,]+}}, label %loop, !llvm.loop ![[LOOP:[0-9]+]]
 ; TINY-O3-LABEL: define i64 @count_tiny_alnum(
 ; TINY-O3:       icmp ult i64 %n, 4
 ; TINY-O3:       icmp eq i64 %n, 1
 ; TINY-O3:       icmp eq i64 %n, 2
 ; TINY-O3:       @llvm.ctpop.i16
 ; TINY-O3:       @llvm.ctpop.i4
+; TINY-O3:       br i1 {{.*}}, !llvm.loop
+; TINY-O3-COUNT-3: getelementptr inbounds {{.*}}@sane_ctype
+; TINY-O3-NOT:   !llvm.loop
+; TINY-O3:       }
+; TINY-NO-UNROLL-LABEL: define i64 @count_tiny_alnum(
+; TINY-NO-UNROLL:       scalar.tiny:
+; TINY-NO-UNROLL:       @llvm.ctpop.i4
+; TINY-NO-UNROLL:       [[SCALAR:loop[.0-9]*]]:
+; TINY-NO-UNROLL:         getelementptr inbounds {{.*}}@sane_ctype
+; TINY-NO-UNROLL:         br i1 {{.*}}, label %{{[^,]+}}, label %[[SCALAR]], !llvm.loop
 entry:
   %empty = icmp eq i64 %n, 0
   br i1 %empty, label %exit, label %preheader
@@ -404,6 +422,7 @@ exit:
 define i64 @count_tiny_profiled(ptr readonly %src, i64 noundef %n) {
 ; TINY-LABEL: define i64 @count_tiny_profiled(
 ; TINY-NOT:     scalar.tiny
+; TINY-NOT:     tail.length
 ; TINY:         ret i64
 entry:
   %empty = icmp eq i64 %n, 0
@@ -467,6 +486,79 @@ exit:
   ret i64 %result
 }
 
+; Keep the explicit unroll directive on the scalar remainder.
+define i64 @count_tiny_unroll_disabled(ptr readonly %src, i64 noundef %n) {
+; TINY-LABEL: define i64 @count_tiny_unroll_disabled(
+; TINY-NOT:   tail.length
+; TINY:       loop:
+; TINY-NOT:   tail.step
+; TINY:         br i1 %done, label %{{[^,]+}}, label %loop, !llvm.loop ![[DISABLED:[0-9]+]]
+; TINY:       }
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader
+
+preheader:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %preheader ], [ %next, %loop ]
+  %count = phi i64 [ 0, %preheader ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1, !alias.scope !904, !noalias !905
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1, !alias.scope !905, !noalias !904
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop, !llvm.loop !906
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
+; Do not replace a runtime-unroll disable present on the original loop.
+define i64 @count_tiny_runtime_unroll_disabled(ptr readonly %src, i64 noundef %n) {
+; TINY-LABEL: define i64 @count_tiny_runtime_unroll_disabled(
+; TINY:       scalar.tiny:
+; TINY-NOT:   tail.length
+; TINY:       loop:
+; TINY-NOT:   tail.step
+; TINY:         br i1 %done, label %{{[^,]+}}, label %loop, !llvm.loop ![[RUNTIME_DISABLED:[0-9]+]]
+; TINY:       }
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader
+
+preheader:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %preheader ], [ %next, %loop ]
+  %count = phi i64 [ 0, %preheader ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1, !alias.scope !904, !noalias !905
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1, !alias.scope !905, !noalias !904
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop, !llvm.loop !908
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
 !0 = distinct !{!0, !1}
 !1 = !{!"llvm.loop.vectorize.disable"}
 
@@ -476,3 +568,15 @@ exit:
 !903 = distinct !{!903, !901, !"classification table"}
 !904 = !{!902}
 !905 = !{!903}
+
+!906 = distinct !{!906, !907}
+!907 = !{!"llvm.loop.unroll.disable"}
+!908 = distinct !{!908, !909}
+!909 = !{!"llvm.loop.unroll.runtime.disable"}
+
+; TINY-DAG: ![[LOOP]] = distinct !{![[LOOP]], ![[VECTORIZED:[0-9]+]]}
+; TINY-DAG: ![[VECTORIZED]] = !{!"llvm.loop.isvectorized", i32 1}
+; TINY-DAG: ![[DISABLED]] = distinct !{![[DISABLED]], ![[DISABLE:[0-9]+]]{{.*}}}
+; TINY-DAG: ![[DISABLE]] = !{!"llvm.loop.unroll.disable"}
+; TINY-DAG: ![[RUNTIME_DISABLED]] = distinct !{![[RUNTIME_DISABLED]], ![[RUNTIME_DISABLE:[0-9]+]]{{.*}}}
+; TINY-DAG: ![[RUNTIME_DISABLE]] = !{!"llvm.loop.unroll.runtime.disable"}
