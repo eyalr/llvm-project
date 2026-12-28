@@ -85,6 +85,7 @@
 #include "llvm/Analysis/BranchProbabilityInfo.h"
 #include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CodeMetrics.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/CycleAnalysis.h"
 #include "llvm/Analysis/DemandedBits.h"
 #include "llvm/Analysis/GlobalsModRef.h"
@@ -148,6 +149,7 @@
 #include "llvm/Transforms/Utils/SizeOpts.h"
 #include "llvm/Transforms/Vectorize/LoopVectorizationLegality.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -6261,6 +6263,334 @@ void LoopVectorizationPlanner::buildVPlans(VPlan &VPlan1, ElementCount MinVF,
   }
 }
 
+namespace {
+struct ByteClassification {
+  static constexpr unsigned NumBytes = 256;
+  static constexpr unsigned MaxRanges = 3;
+
+  struct Range {
+    unsigned Begin;
+    unsigned End; // Exclusive.
+  };
+
+  std::array<unsigned, 2> Outputs;
+  std::array<SmallVector<Range, MaxRanges>, 2> Ranges;
+  bool Toggle;
+
+  static std::optional<ByteClassification> get(Constant *Initializer,
+                                               Type *ByteTy, unsigned IndexBits,
+                                               const DataLayout &DL,
+                                               unsigned Mask);
+};
+
+struct ByteTableLookup {
+  LoadInst *Load;
+  GetElementPtrInst *GEP;
+  GlobalVariable *Table;
+  VPValue *Byte;
+  unsigned IndexBits;
+};
+} // namespace
+
+std::optional<ByteClassification>
+ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+                        const DataLayout &DL, unsigned Mask) {
+  // Recognize two constant outputs or a map that toggles fixed input bits
+  // for one byte class. The latter also handles identity-or-case mappings.
+  std::array<unsigned, NumBytes> Values;
+  SmallVector<unsigned, 3> Outputs, Toggles;
+  for (unsigned I = 0; I != NumBytes; ++I) {
+    auto *C = dyn_cast_or_null<ConstantInt>(ConstantFoldLoadFromConst(
+        Initializer, ByteTy, APInt(IndexBits, I), DL));
+    if (!C)
+      return std::nullopt;
+    Values[I] = C->getZExtValue() & Mask;
+    if (Outputs.size() <= 2 && !is_contained(Outputs, Values[I]))
+      Outputs.push_back(Values[I]);
+    if (Toggles.size() <= 2 && !is_contained(Toggles, Values[I] ^ I))
+      Toggles.push_back(Values[I] ^ I);
+    if (Outputs.size() > 2 && Toggles.size() > 2)
+      return std::nullopt;
+  }
+
+  ByteClassification Result;
+  Result.Toggle = Outputs.size() > 2;
+  if (Result.Toggle) {
+    if (!is_contained(Toggles, 0u))
+      return std::nullopt;
+    for (unsigned I = 0; I != NumBytes; ++I)
+      Values[I] ^= I;
+  }
+
+  // Build both polarities. A complement can be cheaper, particularly when
+  // valid bytes make up most of the domain.
+  Result.Outputs = {Values[0], Values[0]};
+  for (unsigned Begin = 0; Begin != NumBytes;) {
+    unsigned End = Begin + 1;
+    while (End != NumBytes && Values[End] == Values[Begin])
+      ++End;
+    unsigned Class = Values[Begin] != Result.Outputs[0];
+    Result.Outputs[Class] = Values[Begin];
+    Result.Ranges[Class].push_back({Begin, End});
+    Begin = End;
+    if (Result.Ranges[0].size() > MaxRanges &&
+        Result.Ranges[1].size() > MaxRanges)
+      return std::nullopt;
+  }
+  return Result;
+}
+
+static std::optional<ByteTableLookup>
+matchByteTableLookup(VPInstruction &TableLoad) {
+  auto *Load = dyn_cast_or_null<LoadInst>(TableLoad.getUnderlyingValue());
+  if (!Load || !Load->isSimple() || !Load->getType()->isIntegerTy(8) ||
+      TableLoad.getNumUsers() == 0)
+    return std::nullopt;
+
+  auto *Ptr = dyn_cast<VPInstruction>(TableLoad.getOperand(0));
+  if (!Ptr || Ptr->getOpcode() != Instruction::GetElementPtr)
+    return std::nullopt;
+  auto *GEP = dyn_cast_or_null<GetElementPtrInst>(Ptr->getUnderlyingValue());
+  if (!GEP)
+    return std::nullopt;
+
+  auto *Table = dyn_cast<GlobalVariable>(GEP->getPointerOperand());
+  if (!Table || !Table->isConstant() || !Table->hasDefinitiveInitializer())
+    return std::nullopt;
+  auto *VPTable = dyn_cast<VPIRValue>(Ptr->getOperand(0));
+  if (!VPTable || VPTable->getValue() != Table)
+    return std::nullopt;
+
+  const DataLayout &DL = Load->getDataLayout();
+  unsigned IndexBits = DL.getIndexTypeSizeInBits(GEP->getType());
+  if (IndexBits <= 8 || !Table->getValueType()->isSized() ||
+      DL.getTypeAllocSize(Table->getValueType()).getKnownMinValue() <
+          ByteClassification::NumBytes)
+    return std::nullopt;
+
+  // Support both array GEPs and byte offsets into packed constants. In
+  // either case the only variable offset must be the unsigned byte index.
+  APInt Offset(IndexBits, 0);
+  SmallMapVector<Value *, APInt, 4> VariableOffsets;
+  if (!GEP->collectOffset(DL, IndexBits, VariableOffsets, Offset) ||
+      !Offset.isZero() || VariableOffsets.size() != 1 ||
+      !VariableOffsets.front().second.isOne())
+    return std::nullopt;
+  Value *Index = VariableOffsets.front().first;
+  VPValue *Byte = nullptr;
+  for (unsigned I = 1; I < Ptr->getNumOperandsWithoutMask(); ++I) {
+    VPValue *V = Ptr->getOperand(I);
+    if (V->getUnderlyingValue() != Index ||
+        V->getScalarType()->getIntegerBitWidth() <= 8)
+      continue;
+    while (auto *Ext = dyn_cast<VPInstruction>(V)) {
+      if (Ext->getOpcode() != Instruction::ZExt)
+        break;
+      V = Ext->getOperand(0);
+    }
+    if (V->getScalarType()->isIntegerTy(8))
+      Byte = V;
+  }
+  if (!Byte)
+    return std::nullopt;
+  return ByteTableLookup{Load, GEP, Table, Byte, IndexBits};
+}
+
+// A byte lookup can be much more expensive to vectorize than to scalarize.
+// Replace small byte classes with comparisons in the vector plan. The scalar
+// fallback and remainder keep the original table lookup.
+static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
+                                          const TargetTransformInfo &TTI,
+                                          TTI::TargetCostKind CostKind) {
+  if (Range.Start.isScalar())
+    return;
+
+  using namespace llvm::VPlanPatternMatch;
+  constexpr unsigned NumBytes = ByteClassification::NumBytes;
+  constexpr unsigned MaxRanges = ByteClassification::MaxRanges;
+
+  bool Changed = false;
+  for (VPBasicBlock *VPBB : VPBlockUtils::blocksOnly<VPBasicBlock>(
+           vp_depth_first_shallow(Plan.getVectorLoopRegion()->getEntry()))) {
+    for (VPInstruction &TableLoad : make_isa_range<VPInstruction>(*VPBB)) {
+      auto Lookup = matchByteTableLookup(TableLoad);
+      if (!Lookup)
+        continue;
+      auto *Load = Lookup->Load;
+      VPValue *Byte = Lookup->Byte;
+
+      // A table can hold several flags. Classify the masked values when only
+      // one flag (or a fixed group of flags) is used.
+      VPInstruction *Root = &TableLoad;
+      uint64_t Mask = 255;
+      if (auto *And =
+              dyn_cast_or_null<VPInstruction>(TableLoad.getSingleUser()))
+        if (const APInt *C;
+            match(And, m_c_Binary<Instruction::And>(m_Specific(&TableLoad),
+                                                    m_APInt(C)))) {
+          Root = And;
+          Mask = C->getZExtValue();
+        }
+
+      Type *ByteTy = Load->getType();
+      auto Classification = ByteClassification::get(
+          Lookup->Table->getInitializer(), ByteTy, Lookup->IndexBits,
+          Load->getDataLayout(), Mask);
+      if (!Classification)
+        continue;
+      const auto &Result = Classification->Outputs;
+      const auto &Ranges = Classification->Ranges;
+      bool Toggle = Classification->Toggle;
+      unsigned Diff = Result[0] ^ Result[1];
+      Instruction::CastOps MaskCast =
+          Diff == 1 ? Instruction::ZExt : Instruction::SExt;
+      bool NeedsAnd = Diff != 1 && Diff != 255;
+      auto ResultCost = [&](unsigned Class, VectorType *Bytes) {
+        auto *Preds = CmpInst::makeCmpResultType(Bytes);
+        auto SelectCost =
+            TTI.getCmpSelInstrCost(Instruction::Select, Bytes, Preds,
+                                   ICmpInst::BAD_ICMP_PREDICATE, CostKind);
+        ElementCount VF = Bytes->getElementCount();
+        // When a fixed-width select is costed like scalarization, consider
+        // forming the result as False ^ (sext(Condition) & (True ^ False)).
+        if (VF.isScalable() || SelectCost <= VF.getKnownMinValue())
+          return std::pair{SelectCost, false};
+        auto MaskCost = TTI.getCastInstrCost(
+            MaskCast, Bytes, Preds, TTI::CastContextHint::None, CostKind);
+        if (NeedsAnd)
+          MaskCost +=
+              TTI.getArithmeticInstrCost(Instruction::And, Bytes, CostKind);
+        if (Result[1 - Class])
+          MaskCost +=
+              TTI.getArithmeticInstrCost(Instruction::Xor, Bytes, CostKind);
+        return MaskCost.isValid() && MaskCost < SelectCost
+                   ? std::pair{MaskCost, true}
+                   : std::pair{SelectCost, false};
+      };
+
+      auto RangeCost = [&](unsigned Class, ElementCount VF) -> InstructionCost {
+        auto &Runs = Ranges[Class];
+        if (Runs.size() > MaxRanges)
+          return InstructionCost::getInvalid();
+        auto *Bytes = VectorType::get(ByteTy, VF);
+        auto *Preds = CmpInst::makeCmpResultType(Bytes);
+        InstructionCost Cost = 0;
+        for (auto [Begin, End] : Runs) {
+          auto Pred = ICmpInst::ICMP_ULT;
+          if (End == Begin + 1)
+            Pred = ICmpInst::ICMP_EQ;
+          else if (End == NumBytes)
+            Pred = ICmpInst::ICMP_UGE;
+          else if (Begin)
+            Cost +=
+                TTI.getArithmeticInstrCost(Instruction::Sub, Bytes, CostKind);
+          Cost += TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds, Pred,
+                                         CostKind);
+        }
+        if (Runs.empty())
+          return Cost;
+        Cost += (Runs.size() - 1) *
+                TTI.getArithmeticInstrCost(Instruction::Or, Preds, CostKind);
+        Cost += ResultCost(Class, Bytes).first;
+        if (Toggle)
+          Cost += TTI.getArithmeticInstrCost(Instruction::Xor, Bytes, CostKind);
+        return Cost;
+      };
+
+      unsigned Class =
+          RangeCost(0, Range.Start) < RangeCost(1, Range.Start) ? 0 : 1;
+      auto LookupCost = TTI.getInstructionCost(Load, CostKind) +
+                        TTI.getInstructionCost(Lookup->GEP, CostKind);
+      if (!LookupCost.isValid())
+        continue;
+      bool UseMask =
+          !Ranges[Class].empty() &&
+          ResultCost(Class, VectorType::get(ByteTy, Range.Start)).second;
+      auto IsProfitable = [&](ElementCount VF) {
+        auto *Bytes = VectorType::get(ByteTy, VF);
+        InstructionCost Cost = RangeCost(Class, VF);
+        if (!Cost.isValid() || TTI.getNumberOfParts(Bytes) != 1 ||
+            (!Ranges[Class].empty() &&
+             UseMask != ResultCost(Class, Bytes).second) ||
+            Cost >= LookupCost * VF.getKnownMinValue())
+          return false;
+
+        Align Alignment = Load->getAlign();
+        if (TTI.isLegalMaskedGather(Bytes, Alignment) &&
+            !TTI.forceScalarizeMaskedGather(Bytes, Alignment)) {
+          MemIntrinsicCostAttributes Gather(Intrinsic::masked_gather, Bytes,
+                                            Lookup->GEP, TableLoad.isMasked(),
+                                            Alignment, Load);
+          InstructionCost GatherCost =
+              TTI.getMemIntrinsicInstrCost(Gather, CostKind);
+          if (GatherCost.isValid() && Cost >= GatherCost)
+            return false;
+        }
+        return true;
+      };
+      if (!LoopVectorizationPlanner::getDecisionAndClampRange(IsProfitable,
+                                                              Range))
+        continue;
+
+      VPBuilder B(Root);
+      auto Constant = [&](unsigned N) {
+        return Plan.getConstantInt(ByteTy, N);
+      };
+      auto Widen = [&](unsigned Opcode, ArrayRef<VPValue *> Ops,
+                       const VPIRFlags &Flags = VPIRFlags()) {
+        auto *R = B.insert(
+            new VPWidenRecipe(Opcode, Ops, Flags, {}, Root->getDebugLoc()));
+        R->setExecutionFrequency(Root->getExecutionFrequency(),
+                                 Plan.getContext());
+        return R;
+      };
+      // A lookup through an undef but in-bounds byte index can return one
+      // concrete table entry. Freeze the byte so that comparisons and
+      // downstream users of the classification agree on that entry.
+      if (!Ranges[Class].empty() || Toggle)
+        Byte = Widen(Instruction::Freeze, Byte);
+      VPValue *Condition = nullptr;
+      for (auto [Begin, End] : Ranges[Class]) {
+        VPValue *InRange;
+        if (End == Begin + 1) {
+          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
+                          ICmpInst::ICMP_EQ);
+        } else if (End == NumBytes) {
+          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
+                          ICmpInst::ICMP_UGE);
+        } else {
+          VPValue *Offset =
+              Begin ? Widen(Instruction::Sub, {Byte, Constant(Begin)}) : Byte;
+          InRange = Widen(Instruction::ICmp, {Offset, Constant(End - Begin)},
+                          ICmpInst::ICMP_ULT);
+        }
+        Condition =
+            Condition ? Widen(Instruction::Or, {Condition, InRange}) : InRange;
+      }
+      VPValue *New = Constant(Result[1 - Class]);
+      if (Condition && UseMask) {
+        auto *Cast = B.insert(new VPWidenCastRecipe(
+            MaskCast, Condition, ByteTy, nullptr, {}, {}, Root->getDebugLoc()));
+        Cast->setExecutionFrequency(Root->getExecutionFrequency(),
+                                    Plan.getContext());
+        VPValue *Bits = Cast;
+        if (NeedsAnd)
+          Bits = Widen(Instruction::And, {Bits, Constant(Diff)});
+        New = Result[1 - Class] ? Widen(Instruction::Xor, {Bits, New}) : Bits;
+      } else if (Condition) {
+        New = Widen(Instruction::Select,
+                    {Condition, Constant(Result[Class]), New});
+      }
+      if (Toggle)
+        New = Widen(Instruction::Xor, {Byte, New});
+      Root->replaceAllUsesWith(New);
+      Changed = true;
+    }
+  }
+  if (Changed)
+    VPlanTransforms::removeDeadRecipes(Plan);
+}
+
 VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
                                                    VFRange &Range) {
 
@@ -6367,6 +6697,10 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
 
   VPCostContext CostCtx(*TLI, *Plan, *CM, Config);
 
+  if (!OrigLoop->getHeader()->getParent()->hasOptSize())
+    RUN_VPLAN_PASS(lowerByteClassificationTables, *Plan, Range, TTI,
+                   Config.CostKind);
+
   RUN_VPLAN_PASS(VPlanTransforms::makeMemOpWideningDecisions, *Plan, Range,
                  RecipeBuilder, CostCtx);
 
@@ -6398,7 +6732,8 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
                     VPReplicateRecipe, VPWidenLoadRecipe, VPWidenStoreRecipe,
                     VPWidenCallRecipe, VPWidenIntrinsicRecipe,
                     VPVectorPointerRecipe, VPVectorEndPointerRecipe,
-                    VPHistogramRecipe, VPInterleaveRecipe, VPInstruction>) &&
+                    VPHistogramRecipe, VPInterleaveRecipe,
+                    VPWidenCastRecipe, VPInstruction>) &&
         "Unexpected recipe");
     for (VPInstruction &VPI :
          make_early_inc_range(make_isa_range<VPInstruction>(*VPBB))) {

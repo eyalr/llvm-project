@@ -48,6 +48,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
@@ -3941,6 +3942,25 @@ bool LoopAccessInfo::analyzeLoop(AAResults *AA, const LoopInfo *LI,
 
   for (LoadInst *LD : Loads) {
     Value *Ptr = LD->getPointerOperand();
+
+    // Avoid an alias check for immutable byte classification tables. An
+    // inbounds GEP rooted in the constant global ensures that a defined load
+    // accesses that object. Its non-affine byte index does not create a
+    // dependence on any store in the loop.
+    if (auto *GEP = dyn_cast<GEPOperator>(Ptr);
+        GEP && GEP->isInBounds() && LD->getType()->isIntegerTy(8)) {
+      auto *GV = dyn_cast<GlobalVariable>(GEP->getPointerOperand());
+      auto *Index =
+          dyn_cast<ZExtInst>(GEP->getOperand(GEP->getNumOperands() - 1));
+      if (Index && Index->getSrcTy()->isIntegerTy(8) && GV &&
+          GV->isConstant() && GV->hasDefinitiveInitializer() &&
+          GV->getValueType()->isSized() &&
+          LD->getDataLayout()
+                  .getTypeAllocSize(GV->getValueType())
+                  .getKnownMinValue() >= 256)
+        continue;
+    }
+
     // If we did *not* see this pointer before, insert it to the read list. If
     // we *did* see it before, then it is already in the read-write list. This
     // allows us to vectorize expressions such as A[i] += x; Because the address
