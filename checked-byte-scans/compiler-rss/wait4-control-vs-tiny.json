@@ -1,0 +1,141 @@
+{
+  "pipeline": "require<globals-aa>,function(loop-vectorize)",
+  "target": "x86-64-v3",
+  "prevector_bitcode_bytes": 3187908,
+  "prevector_bitcode_sha256": "00214fd019370069e386e3c87c580bae2303453047fe256824bbb134749420f8",
+  "llvm_upstream_revision": null,
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu_affinity": [
+    5
+  ],
+  "pairs": [
+    {
+      "order": [
+        "baseline",
+        "patched"
+      ],
+      "baseline": {
+        "process_cpu_ns": 965297000,
+        "peak_rss_kib": 167732,
+        "loop_vectorize_cpu_s": 0.3089,
+        "loop_access_analysis_cpu_s": 0.0011
+      },
+      "patched": {
+        "process_cpu_ns": 733174000,
+        "peak_rss_kib": 168220,
+        "loop_vectorize_cpu_s": 0.3164,
+        "loop_access_analysis_cpu_s": 0.0012
+      }
+    },
+    {
+      "order": [
+        "patched",
+        "baseline"
+      ],
+      "patched": {
+        "process_cpu_ns": 1098351000,
+        "peak_rss_kib": 168280,
+        "loop_vectorize_cpu_s": 0.3158,
+        "loop_access_analysis_cpu_s": 0.0011
+      },
+      "baseline": {
+        "process_cpu_ns": 1279539000,
+        "peak_rss_kib": 167720,
+        "loop_vectorize_cpu_s": 0.7697,
+        "loop_access_analysis_cpu_s": 0.0026
+      }
+    },
+    {
+      "order": [
+        "baseline",
+        "patched"
+      ],
+      "baseline": {
+        "process_cpu_ns": 783708000,
+        "peak_rss_kib": 167740,
+        "loop_vectorize_cpu_s": 0.2969,
+        "loop_access_analysis_cpu_s": 0.0014
+      },
+      "patched": {
+        "process_cpu_ns": 1153947000,
+        "peak_rss_kib": 168292,
+        "loop_vectorize_cpu_s": 0.5089,
+        "loop_access_analysis_cpu_s": 0.0014
+      }
+    },
+    {
+      "order": [
+        "patched",
+        "baseline"
+      ],
+      "patched": {
+        "process_cpu_ns": 1095826000,
+        "peak_rss_kib": 168300,
+        "loop_vectorize_cpu_s": 0.6736,
+        "loop_access_analysis_cpu_s": 0.002
+      },
+      "baseline": {
+        "process_cpu_ns": 730584000,
+        "peak_rss_kib": 167792,
+        "loop_vectorize_cpu_s": 0.3124,
+        "loop_access_analysis_cpu_s": 0.0013
+      }
+    },
+    {
+      "order": [
+        "baseline",
+        "patched"
+      ],
+      "baseline": {
+        "process_cpu_ns": 1210447000,
+        "peak_rss_kib": 167680,
+        "loop_vectorize_cpu_s": 0.781,
+        "loop_access_analysis_cpu_s": 0.0026
+      },
+      "patched": {
+        "process_cpu_ns": 741490000,
+        "peak_rss_kib": 168272,
+        "loop_vectorize_cpu_s": 0.3075,
+        "loop_access_analysis_cpu_s": 0.0015
+      }
+    }
+  ],
+  "summary": {
+    "process_cpu_ns": {
+      "baseline_median": 965297000,
+      "patched_median": 1095826000,
+      "patched_over_baseline_paired_median": 0.8583958753894958,
+      "patched_over_baseline_bootstrap_95pct": [
+        0.6125753543938727,
+        1.499931561600035
+      ]
+    },
+    "peak_rss_kib": {
+      "baseline_median": 167732,
+      "patched_median": 168280,
+      "patched_over_baseline_paired_median": 1.0032908072016216,
+      "patched_over_baseline_bootstrap_95pct": [
+        1.0029094030954142,
+        1.0035305343511451
+      ]
+    },
+    "loop_vectorize_cpu_s": {
+      "baseline_median": 0.3124,
+      "patched_median": 0.3164,
+      "patched_over_baseline_paired_median": 1.0242797021689867,
+      "patched_over_baseline_bootstrap_95pct": [
+        0.3937259923175416,
+        2.1562099871959024
+      ]
+    },
+    "loop_access_analysis_cpu_s": {
+      "baseline_median": 0.0014,
+      "patched_median": 0.0014,
+      "patched_over_baseline_paired_median": 1.0,
+      "patched_over_baseline_bootstrap_95pct": [
+        0.42307692307692313,
+        1.5384615384615385
+      ]
+    }
+  }
+}
