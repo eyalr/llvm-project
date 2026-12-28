@@ -101,6 +101,40 @@ exit:
   ret i64 %result
 }
 
+; The first-byte check is omitted when training never took the early exit.
+define i64 @skip_unobserved_exit(ptr readonly dereferenceable(256) %src, i64 %n) {
+; CHECK-LABEL: define i64 @skip_unobserved_exit(
+; CHECK-NOT:     vector.first.check
+; CHECK:       vector.body:
+; CHECK:         load <{{[0-9]+}} x i8>
+; CHECK-NOT:     vector.first.check
+; CHECK:       ret i64
+entry:
+  %limit = call i64 @llvm.umin.i64(i64 %n, i64 256)
+  %empty = icmp eq i64 %limit, 0
+  br i1 %empty, label %exit, label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @stop, i64 %index
+  %class = load i8, ptr %table.ptr, align 1
+  %stop = icmp ne i8 %class, 0
+  br i1 %stop, label %exit, label %latch, !prof !3
+
+latch:
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %limit
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %result = phi i64 [ %i, %loop ], [ 0, %entry ], [ %limit, %latch ]
+  ret i64 %result
+}
+
 !0 = !{!"branch_weights", i32 10000, i32 1}
 !1 = !{}
 !2 = !{!"branch_weights", i32 1, i32 10000}
+!3 = !{!"branch_weights", i32 0, i32 10000}

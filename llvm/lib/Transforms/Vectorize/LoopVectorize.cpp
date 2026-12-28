@@ -5536,6 +5536,14 @@ FirstByteCheck::get(Loop &L, const LoopVectorizationLegality &Legal,
     std::swap(Continue, Exit);
   if (Continue != Latch || L.contains(Exit))
     return std::nullopt;
+
+  // Avoid the extra check when the profile gives no weight to the early
+  // exit. The vector loop still handles that exit.
+  uint64_t TrueWeight, FalseWeight;
+  if (!extractBranchWeights(*Branch, TrueWeight, FalseWeight) ||
+      (Branch->getSuccessor(0) == Exit ? TrueWeight : FalseWeight) == 0)
+    return std::nullopt;
+
   const Function &F = *Header->getParent();
   if (F.hasFnAttribute(Attribute::SanitizeMemory) ||
       F.hasFnAttribute(Attribute::SanitizeMemTag))
