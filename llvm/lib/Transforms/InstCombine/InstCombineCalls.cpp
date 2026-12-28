@@ -2739,6 +2739,33 @@ Instruction *InstCombinerImpl::visitCallInst(CallInst &CI) {
     break;
   }
 
+  case Intrinsic::experimental_cttz_elts: {
+    Value *Mask = II->getArgOperand(0);
+    auto *MaskTy = dyn_cast<FixedVectorType>(Mask->getType());
+    if (!DL.isLittleEndian() || !MaskTy || isa<Constant>(Mask) ||
+        !MaskTy->getElementType()->isIntegerTy(1) ||
+        !DL.isLegalInteger(MaskTy->getNumElements()) || Mask->hasNUsesOrMore(8))
+      break;
+
+    // On little-endian targets lane zero becomes the least significant bit.
+    // Reusing an already materialized scalar mask avoids a new vector-to-scalar
+    // conversion. A poison lane after the first hit may be
+    // ignored by cttz.elts, but would poison the scalar mask. A dominating
+    // branch on the scalar mask can make that case undefined already.
+    for (User *U : Mask->users()) {
+      auto *Packed = dyn_cast<BitCastInst>(U);
+      if (!Packed ||
+          !Packed->getType()->isIntegerTy(MaskTy->getNumElements()) ||
+          Packed->use_empty() || !DT.dominates(Packed, II) ||
+          !isGuaranteedNotToBePoison(Packed, &AC, II, &DT))
+        continue;
+      Value *Count = Builder.CreateBinaryIntrinsic(Intrinsic::cttz, Packed,
+                                                   II->getArgOperand(1));
+      return replaceInstUsesWith(
+          CI, Builder.CreateZExtOrTrunc(Count, II->getType()));
+    }
+    break;
+  }
   case Intrinsic::cttz:
   case Intrinsic::ctlz:
     if (auto *I = foldCttzCtlz(*II, *this))
