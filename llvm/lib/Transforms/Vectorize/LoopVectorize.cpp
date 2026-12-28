@@ -5765,6 +5765,178 @@ static bool hasRemainderUnrollDirective(const Loop &L,
   });
 }
 
+/// Replace the unconditional VF4 byte count with a sign test on widened bytes.
+/// Perform the fusion after plan emission so the temporary vector width does
+/// not change the plan's VF, its memory accesses, or the reduction recurrence.
+static void lowerFourByteCount(BasicBlock &Header,
+                               const TargetTransformInfo &TTI,
+                               TTI::TargetCostKind CostKind,
+                               ScalarEvolution &SE) {
+  using namespace PatternMatch;
+  auto *I8 = Type::getInt8Ty(Header.getContext());
+  auto *I16 = Type::getInt16Ty(Header.getContext());
+  auto *I64 = Type::getInt64Ty(Header.getContext());
+  auto *Bytes = FixedVectorType::get(I8, 4);
+  auto *WideBytes = FixedVectorType::get(I8, 16);
+  if (!TTI.isTypeLegal(WideBytes) ||
+      !hasCheapByteCountPopcount(TTI, I64, CostKind))
+    return;
+
+  IntrinsicInst *Reduce = nullptr;
+  for (Instruction &I : Header)
+    if (auto *II = dyn_cast<IntrinsicInst>(&I);
+        II && II->getIntrinsicID() == Intrinsic::vector_reduce_add &&
+        II->getArgOperand(0)->getType() == FixedVectorType::get(I64, 4)) {
+      if (Reduce)
+        return;
+      Reduce = II;
+    }
+  Value *Predicate;
+  if (!Reduce || !Reduce->hasOneUse() ||
+      !match(Reduce->getArgOperand(0), m_OneUse(m_ZExt(m_Value(Predicate)))) ||
+      Predicate->getType() !=
+          FixedVectorType::get(Type::getInt1Ty(Header.getContext()), 4))
+    return;
+  auto *Update = cast<Instruction>(*Reduce->user_begin());
+  PHINode *Total;
+  if (!match(Update, m_c_Add(m_Specific(Reduce), m_Phi(Total))) ||
+      Total->getParent() != &Header)
+    return;
+  int Backedge = Total->getBasicBlockIndex(&Header);
+  if (Backedge < 0 || Total->getIncomingValue(Backedge) != Update)
+    return;
+
+  SmallPtrSet<Instruction *, 8> Classifier;
+  Instruction *Frozen = nullptr;
+  // Accept only a small, lane-wise expression on a single frozen byte load.
+  auto Match = [&](auto &Self, Value *V) -> bool {
+    if (auto *C = dyn_cast<Constant>(V))
+      return isa_and_nonnull<ConstantInt>(C->getSplatValue());
+    auto *I = dyn_cast<Instruction>(V);
+    if (!I || I->getParent() != &Header || I->hasPoisonGeneratingFlags())
+      return false;
+    switch (I->getOpcode()) {
+    case Instruction::Freeze: {
+      auto *Load = dyn_cast<LoadInst>(I->getOperand(0));
+      if ((Frozen && I != Frozen) || !Load || !Load->isSimple() ||
+          Load->getParent() != &Header || I->getType() != Bytes)
+        return false;
+      Frozen = I;
+      return true;
+    }
+    case Instruction::Add:
+    case Instruction::Sub:
+    case Instruction::And:
+    case Instruction::Or:
+    case Instruction::Xor:
+    case Instruction::ICmp:
+      if (!Classifier.insert(I).second)
+        return true;
+      return Classifier.size() <= 8 &&
+             all_of(I->operands(), [&](Use &Op) { return Self(Self, Op.get()); });
+    default:
+      return false;
+    }
+  };
+  if (!Match(Match, Predicate) || !Frozen)
+    return;
+  auto *Extend = cast<Instruction>(Reduce->getArgOperand(0));
+  InstructionCost OldCost = TTI.getInstructionCost(Extend, CostKind) +
+                            TTI.getInstructionCost(Reduce, CostKind);
+  for (Instruction *I : Classifier) {
+    if (!all_of(I->users(), [&](User *U) {
+          return U == Extend || Classifier.contains(cast<Instruction>(U));
+        }))
+      return;
+    OldCost += TTI.getInstructionCost(I, CostKind);
+  }
+
+  if (!OldCost.isValid())
+    return;
+
+  auto Evaluate = [&](auto &Self, Value *V, unsigned Byte) -> APInt {
+    if (V == Frozen)
+      return APInt(8, Byte);
+    if (auto *C = dyn_cast<Constant>(V))
+      return cast<ConstantInt>(C->getSplatValue())->getValue();
+    auto *I = cast<Instruction>(V);
+    APInt LHS = Self(Self, I->getOperand(0), Byte);
+    APInt RHS = Self(Self, I->getOperand(1), Byte);
+    switch (I->getOpcode()) {
+    case Instruction::Add:
+      return LHS + RHS;
+    case Instruction::Sub:
+      return LHS - RHS;
+    case Instruction::And:
+      return LHS & RHS;
+    case Instruction::Or:
+      return LHS | RHS;
+    case Instruction::Xor:
+      return LHS ^ RHS;
+    case Instruction::ICmp:
+      return APInt(1, ICmpInst::compare(LHS, RHS,
+                                       cast<ICmpInst>(I)->getPredicate()));
+    default:
+      llvm_unreachable("unexpected byte classifier operation");
+    }
+  };
+  if (!Evaluate(Evaluate, Predicate, 0).isZero())
+    return;
+  SmallVector<uint8_t, 16> Biases;
+  for (unsigned Base = 0; Base != 256; Base += 16) {
+    unsigned Bits = 0;
+    for (unsigned Low = 0; Low != 16; ++Low)
+      Bits |= unsigned(!Evaluate(Evaluate, Predicate, Base + Low).isZero())
+              << Low;
+    unsigned Count = llvm::popcount(Bits);
+    unsigned Prefix = (1u << Count) - 1;
+    // A prefix ends at the signed transition through zero. A suffix starts
+    // where addition wraps from 127 to -128.
+    if (Bits == Prefix)
+      Biases.push_back(-Base - Count);
+    else if (Bits == Prefix << (16 - Count))
+      Biases.push_back(128 - Base - (16 - Count));
+    else
+      return;
+  }
+
+  IRBuilder<> B(Reduce);
+  SmallVector<int, 16> PadMask{0, 1, 2, 3};
+  PadMask.resize(16, 4);
+  Value *Wide = B.CreateShuffleVector(Frozen, Constant::getNullValue(Bytes),
+                                      PadMask, "class.bytes");
+  // The unsigned index shift bounds every lane to 0–15. Padded zero lanes
+  // remain false because membership expressly excludes byte zero.
+  Value *Hi = B.CreateLShr(Wide, 4, "class.hi");
+  Value *Bias = B.CreateIntrinsic(
+      Intrinsic::vector_shuffle, {WideBytes, WideBytes},
+      {ConstantDataVector::get(Header.getContext(), Biases), Hi});
+  Value *Shifted = B.CreateAdd(Wide, Bias);
+  Value *Active = B.CreateIsNeg(Shifted);
+  Value *Mask = B.CreateBitCast(Active, I16);
+  Value *Count = B.CreateUnaryIntrinsic(Intrinsic::ctpop, Mask);
+  auto *Replacement = cast<Instruction>(B.CreateZExt(Count, I64));
+
+  // Price these instructions with their real constant operands. The scalar
+  // addition and byte load are common. Also charge for the bias constant's
+  // materialization, which is outside the loop but matters in a cleanup.
+  InstructionCost NewCost =
+      TTI.getMemoryOpCost(Instruction::Load, WideBytes, Align(16), 0, CostKind);
+  for (auto It = cast<Instruction>(Wide)->getIterator();
+       It != Reduce->getIterator(); ++It)
+    NewCost += TTI.getInstructionCost(&*It, CostKind);
+  LLVM_DEBUG(dbgs() << "VF4 byte count: bias cost " << NewCost
+                    << ", range cost " << OldCost << '\n');
+  if (!NewCost.isValid() || NewCost >= OldCost) {
+    RecursivelyDeleteTriviallyDeadInstructions(Replacement);
+    return;
+  }
+  SE.forgetValue(Update);
+  Reduce->replaceAllUsesWith(Replacement);
+  RecursivelyDeleteTriviallyDeadInstructions(
+      Reduce, nullptr, nullptr, [&](Value *V) { SE.forgetValue(V); });
+}
+
 /// The original scalar count, before the vector loops change its resume values.
 struct TinyByteCount {
   PHINode *IV;
@@ -6232,6 +6404,12 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       BestVPlan.getScalarPreheader())
     FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
 
+  bool TryFourByteCount =
+      EpilogueVecKind == EpilogueVectorizationKind::Epilogue &&
+      BestVF == ElementCount::getFixed(4) && BestUF == 1 && !HasTailFolded &&
+      !Config.OptForSize &&
+      matchByteCountTableLoad(*OrigLoop, *Legal, TTI, WiderByteCountVF);
+
   BestVPlan.execute(&State);
 
   if (FirstCheck) {
@@ -6270,6 +6448,11 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
             VPBB, State.CFG.VPBB2IRBB.at(VPBB), &BestVPlan);
         replace(TrackedBlocks, VPBB, IRVPBB);
       }
+
+  // Nothing uses the recipe-to-value map after this point.
+  if (TryFourByteCount && HeaderVPBB)
+    if (BasicBlock *BB = State.CFG.VPBB2IRBB.lookup(HeaderVPBB))
+      lowerFourByteCount(*BB, TTI, Config.CostKind, SE);
 
   return ExpandedSCEVs;
 }

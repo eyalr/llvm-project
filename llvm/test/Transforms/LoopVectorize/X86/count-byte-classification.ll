@@ -23,6 +23,7 @@
 @sane_ctype = dso_local local_unnamed_addr constant <{ [128 x i8], [128 x i8] }> <{ [128 x i8] c"@@@@@@@@@AA@@A@@@@@@@@@@@@@@@@@@\01   \10   \10\10\08\10  \10 \02\02\02\02\02\02\02\02\02\02     \08 \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\08\08\80\10  \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\10\10\80 @", [128 x i8] zeroinitializer }>, align 16
 @crosses_bit = internal constant <{ [24 x i8], [14 x i8], [18 x i8], [14 x i8], [186 x i8] }> <{ [24 x i8] zeroinitializer, [14 x i8] c"\02\02\02\02\02\02\02\02\02\02\02\02\02\02", [18 x i8] zeroinitializer, [14 x i8] c"\04\04\04\04\04\04\04\04\04\04\04\04\04\04", [186 x i8] zeroinitializer }>, align 1
 @many_ranges = internal constant <{ [8 x i8], [248 x i8] }> <{ [8 x i8] c"\00\02\00\04\00\02\00\04", [248 x i8] zeroinitializer }>, align 1
+@interior_digit_row = internal constant <{ [49 x i8], [9 x i8], [7 x i8], [26 x i8], [6 x i8], [26 x i8], [133 x i8] }> <{ [49 x i8] zeroinitializer, [9 x i8] c"\02\02\02\02\02\02\02\02\02", [7 x i8] zeroinitializer, [26 x i8] c"\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04", [6 x i8] zeroinitializer, [26 x i8] c"\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04", [133 x i8] zeroinitializer }>, align 1
 
 ; One population count covers all sixteen bytes in the main iteration.
 ; Both vector loops retain a 64-bit scalar total.
@@ -49,11 +50,15 @@ define i64 @count_alnum(ptr readonly %src, i64 %n) {
 ; CHECK:       vec.epilog.vector.body:
 ; CHECK:         phi i64 [ %bc.merge.rdx,
 ; CHECK-NOT:     @sane_ctype
-; CHECK:         load <4 x i8>
-; CHECK:         icmp slt <4 x i8> {{.*}}, splat (i8 -118)
-; CHECK:         and <4 x i8> {{.*}}, splat (i8 -33)
-; CHECK:         icmp slt <4 x i8> {{.*}}, splat (i8 -102)
-; CHECK:         @llvm.vector.reduce.add.v4i64
+; CHECK:         [[BYTES:%.*]] = load <4 x i8>
+; CHECK-NEXT:    [[FROZEN:%.*]] = freeze <4 x i8> [[BYTES]]
+; CHECK-NEXT:    [[PAD:%.*]] = shufflevector <4 x i8> [[FROZEN]], <4 x i8> zeroinitializer,
+; CHECK-NEXT:    [[HIGH:%.*]] = lshr <16 x i8> [[PAD]], splat (i8 4)
+; CHECK-NEXT:    [[BIAS:%.*]] = call <16 x i8> @llvm.vector.shuffle.v16i8.v16i8(<16 x i8> {{.*}}, <16 x i8> [[HIGH]])
+; CHECK-NEXT:    [[ADDED:%.*]] = add <16 x i8> [[PAD]], [[BIAS]]
+; CHECK-NEXT:    [[SIGN:%.*]] = icmp slt <16 x i8> [[ADDED]], zeroinitializer
+; CHECK-NEXT:    [[MASK:%.*]] = bitcast <16 x i1> [[SIGN]] to i16
+; CHECK-NEXT:    call i16 @llvm.ctpop.i16(i16 [[MASK]])
 ; CHECK-NOT:     @sane_ctype
 ; CHECK:       loop:
 ; CHECK:         getelementptr inbounds {{.*}}@sane_ctype
@@ -73,7 +78,8 @@ define i64 @count_alnum(ptr readonly %src, i64 %n) {
 ; POPCNT:       vector.body:
 ; POPCNT:         @llvm.ctpop.i16
 ; POPCNT:       vec.epilog.vector.body:
-; POPCNT:         @llvm.ctpop.i4
+; POPCNT:         @llvm.vector.shuffle.v16i8.v16i8
+; POPCNT:         @llvm.ctpop.i16
 ; O3-LABEL: define i64 @count_alnum(
 ; O3:         icmp ult i64 %n, 4
 ; O3:         icmp ult i64 %n, 16
@@ -83,7 +89,8 @@ define i64 @count_alnum(ptr readonly %src, i64 %n) {
 ; O3:         icmp slt <16 x i8> {{.*}}, splat (i8 -102)
 ; O3:         @llvm.ctpop.i16
 ; O3:         load <4 x i8>
-; O3:         @llvm.ctpop.i4
+; O3:         @llvm.vector.shuffle.v16i8.v16i8
+; O3:         @llvm.ctpop.i16
 ; O3:         getelementptr inbounds {{.*}}@sane_ctype
 ; O3:         ret i64
 ; NOPOPCNT-LABEL: define i64 @count_alnum(
@@ -236,8 +243,42 @@ exit:
   ret i64 %result
 }
 
-; An inverted predicate contributes the complement and the caller-supplied
-; start is preserved in the 64-bit total.
+; The digit row for ASCII '1'–'9' is neither a prefix nor a suffix.
+define i64 @count_interior_digit_row(ptr readonly %src, i64 %n) {
+; CHECK-LABEL: define i64 @count_interior_digit_row(
+; CHECK:       vector.body:
+; CHECK:         load <16 x i8>
+; CHECK:       vec.epilog.vector.body:
+; CHECK:         load <4 x i8>
+; CHECK-NOT:     @llvm.vector.shuffle
+; CHECK:         @llvm.vector.reduce.add.v4i64
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %count = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @interior_digit_row, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
+; An inverted predicate accepts zero, so a zero-padded byte count is invalid.
+; The caller-supplied start remains in the 64-bit total.
 define i64 @count_seeded_negated(ptr readonly %src, i64 %n, i64 %seed) {
 ; CHECK-LABEL: define i64 @count_seeded_negated(
 ; CHECK:       vector.body:
@@ -245,6 +286,7 @@ define i64 @count_seeded_negated(ptr readonly %src, i64 %n, i64 %seed) {
 ; CHECK:         xor <16 x i1>
 ; CHECK:         @llvm.vector.reduce.add.v16i64
 ; CHECK:       vec.epilog.vector.body:
+; CHECK-NOT:     @llvm.vector.shuffle
 ; CHECK:         @llvm.vector.reduce.add.v4i64
 ; POPCNT-LABEL: define i64 @count_seeded_negated(
 ; POPCNT:       vector.body:
@@ -379,14 +421,16 @@ define i64 @count_tiny_alnum(ptr readonly %src, i64 noundef %n) {
 ; TINY-O3:       icmp eq i64 %n, 1
 ; TINY-O3:       icmp eq i64 %n, 2
 ; TINY-O3:       @llvm.ctpop.i16
-; TINY-O3:       @llvm.ctpop.i4
+; TINY-O3:       @llvm.vector.shuffle.v16i8.v16i8
+; TINY-O3:       @llvm.ctpop.i16
 ; TINY-O3:       br i1 {{.*}}, !llvm.loop
 ; TINY-O3-COUNT-3: getelementptr inbounds {{.*}}@sane_ctype
 ; TINY-O3-NOT:   !llvm.loop
 ; TINY-O3:       }
 ; TINY-NO-UNROLL-LABEL: define i64 @count_tiny_alnum(
 ; TINY-NO-UNROLL:       scalar.tiny:
-; TINY-NO-UNROLL:       @llvm.ctpop.i4
+; TINY-NO-UNROLL:       @llvm.vector.shuffle.v16i8.v16i8
+; TINY-NO-UNROLL:       @llvm.ctpop.i16
 ; TINY-NO-UNROLL:       [[SCALAR:loop[.0-9]*]]:
 ; TINY-NO-UNROLL:         getelementptr inbounds {{.*}}@sane_ctype
 ; TINY-NO-UNROLL:         br i1 {{.*}}, label %{{[^,]+}}, label %[[SCALAR]], !llvm.loop
