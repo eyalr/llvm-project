@@ -23,6 +23,7 @@
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/Analysis/BranchProbabilityInfo.h"
+#include "llvm/Analysis/LazyValueInfo.h"
 #include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/LoopIterator.h"
@@ -30,8 +31,11 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/MDBuilder.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/ProfDataUtils.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
@@ -1247,12 +1251,75 @@ void VPlanTransforms::createInLoopReductionRecipes(VPlan &Plan,
     R->eraseFromParent();
 }
 
+// SCEV's loop guards may miss a range when different paths to the preheader
+// establish it, for example after specializing a memcpy by its length. Use
+// path-sensitive value information to bound a zero-based byte scan.
+static bool isByteScanLoadDereferenceable(LoadInst &Load, const Loop &L,
+                                          ScalarEvolution &SE,
+                                          DominatorTree &DT,
+                                          AssumptionCache *AC,
+                                          LazyValueInfo &LVI) {
+  namespace IR = llvm::PatternMatch;
+  if (!Load.isSimple() || !Load.getType()->isIntegerTy(8) ||
+      Load.getAlign() != Align(1) || mustSuppressSpeculation(Load) ||
+      Load.getFunction()->hasFnAttribute(Attribute::SanitizeMemory))
+    return false;
+
+  BasicBlock *Preheader = L.getLoopPreheader();
+  auto *GEP = dyn_cast<GetElementPtrInst>(Load.getPointerOperand());
+  if (!Preheader || !GEP || !GEP->getSourceElementType()->isIntegerTy(8) ||
+      GEP->getNumIndices() != 1)
+    return false;
+
+  const DataLayout &DL = Load.getDataLayout();
+  const unsigned IndexBits = DL.getIndexTypeSizeInBits(GEP->getType());
+  auto *IV = dyn_cast<PHINode>(GEP->getOperand(1));
+  auto *Latch = L.getLoopLatch();
+  if (!Latch || !IV || IV->getParent() != L.getHeader() ||
+      !IV->getType()->isIntegerTy(IndexBits) ||
+      !IR::match(IV->getIncomingValueForBlock(Preheader), IR::m_ZeroInt()) ||
+      !IR::match(IV->getIncomingValueForBlock(Latch),
+                 IR::m_c_Add(IR::m_Specific(IV), IR::m_One())))
+    return false;
+
+  // The symbolic maximum backedge count is one less than the scan length.
+  // A zero length would wrap that subtraction, so prove nonzero at entry.
+  const SCEV *MaxBackedges = SE.getSymbolicMaxBackedgeTakenCount(&L);
+  if (isa<SCEVCouldNotCompute>(MaxBackedges))
+    return false;
+  const SCEV *Length =
+      SE.getAddExpr(MaxBackedges, SE.getOne(MaxBackedges->getType()));
+  if (auto *ZExt = dyn_cast<SCEVZeroExtendExpr>(Length))
+    Length = ZExt->getOperand();
+  auto *Unknown = dyn_cast<SCEVUnknown>(Length);
+  if (!Unknown || !Unknown->getType()->isIntegerTy())
+    return false;
+
+  Instruction *CtxI = Preheader->getTerminator();
+  Value *Count = Unknown->getValue();
+  Value *Base = GEP->getPointerOperand();
+  if (!DT.dominates(Count, CtxI) || !DT.dominates(Base, CtxI) ||
+      !isGuaranteedNotToBeUndefOrPoison(Count, AC, CtxI, &DT) ||
+      !isGuaranteedNotToBeUndefOrPoison(Base, AC, CtxI, &DT))
+    return false;
+  ConstantRange Range =
+      LVI.getConstantRange(Count, CtxI, /*UndefAllowed=*/false);
+  if (Range.isEmptySet() || Range.contains(APInt::getZero(Range.getBitWidth())))
+    return false;
+  APInt MaxBytes = Range.getUnsignedMax();
+  return MaxBytes.getActiveBits() < IndexBits &&
+         isDereferenceableAndAlignedPointer(Base, Load.getAlign(),
+                                            MaxBytes.zextOrTrunc(IndexBits),
+                                            SimplifyQuery(DL, &DT, AC, CtxI));
+}
+
 bool VPlanTransforms::areAllLoadsDereferenceable(
     VPBasicBlock *HeaderVPBB, Loop *TheLoop, PredicatedScalarEvolution &PSE,
     DominatorTree &DT, AssumptionCache *AC,
     SmallPtrSetImpl<const LoadInst *> *DeferredByteTableLoads) {
   ScalarEvolution &SE = *PSE.getSE();
   const DataLayout &DL = TheLoop->getHeader()->getDataLayout();
+  LoadInst *ByteScanLoad = nullptr;
   for (VPBasicBlock *VPBB : vp_rpo_plain_cfg_loop_body(HeaderVPBB)) {
     for (VPRecipeBase &R : *VPBB) {
       // Pseudo-probes are profiling placeholders with side effects but no real
@@ -1288,10 +1355,20 @@ bool VPlanTransforms::areAllLoadsDereferenceable(
         DeferredByteTableLoads->insert(Load);
         continue;
       }
-      return false;
+      if (ByteScanLoad || !DeferredByteTableLoads)
+        return false;
+      ByteScanLoad = Load;
     }
   }
-  return true;
+  if (!ByteScanLoad)
+    return true;
+  if (DeferredByteTableLoads->empty())
+    return false;
+
+  // The extra proof is only needed when enabling a deferred byte classifier.
+  LazyValueInfo LVI(TheLoop->getHeader()->getParent(), AC);
+  return isByteScanLoadDereferenceable(*ByteScanLoad, *TheLoop, SE, DT, AC,
+                                       LVI);
 }
 
 void VPlanTransforms::handleCountableEarlyExits(VPlan &Plan) {
