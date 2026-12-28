@@ -5497,6 +5497,127 @@ LoopVectorizationPlanner::~LoopVectorizationPlanner() = default;
 
 void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 
+namespace {
+/// The scalar header computes the first-byte result even when the scan is
+/// long enough to use SIMD. On success we enter the vector loop at its
+/// original starting point, preserving the minimum vector trip count.
+class FirstByteCheck {
+  CondBrInst *Branch;
+  BasicBlock *Exit;
+  DenseMap<Value *, Value *> Starts;
+
+  FirstByteCheck(CondBrInst *Branch, BasicBlock *Exit)
+      : Branch(Branch), Exit(Exit) {}
+
+public:
+  static std::optional<FirstByteCheck>
+  get(Loop &L, const LoopVectorizationLegality &Legal,
+      const TargetTransformInfo &TTI);
+
+  void insertOnVectorPath(Loop &L, BasicBlock &VectorPH, LoopInfo &LI,
+                          DominatorTree &DT, ScalarEvolution &SE);
+};
+} // namespace
+
+std::optional<FirstByteCheck>
+FirstByteCheck::get(Loop &L, const LoopVectorizationLegality &Legal,
+                    const TargetTransformInfo &TTI) {
+  if (L.getNumBlocks() != 2 || Legal.hasUncountableExitWithSideEffects())
+    return std::nullopt;
+
+  BasicBlock *Header = L.getHeader();
+  auto *Branch = dyn_cast<CondBrInst>(Header->getTerminator());
+  if (!Branch)
+    return std::nullopt;
+  BasicBlock *Latch = L.getLoopLatch();
+  BasicBlock *Continue = Branch->getSuccessor(0);
+  BasicBlock *Exit = Branch->getSuccessor(1);
+  if (Exit == Latch)
+    std::swap(Continue, Exit);
+  if (Continue != Latch || L.contains(Exit))
+    return std::nullopt;
+  const Function &F = *Header->getParent();
+  if (F.hasFnAttribute(Attribute::SanitizeMemory) ||
+      F.hasFnAttribute(Attribute::SanitizeMemTag))
+    return std::nullopt;
+
+  FirstByteCheck Check(Branch, Exit);
+  for (PHINode &Phi : Header->phis()) {
+    if (!Legal.getInductionVars().contains(&Phi))
+      return std::nullopt;
+    Value *Start = Phi.getIncomingValueForBlock(L.getLoopPreheader());
+    if (isa<UndefValue>(Start))
+      return std::nullopt;
+    Check.Starts.try_emplace(&Phi, Start);
+  }
+
+  // Limit the duplicate to a cheap scan header. In particular, exclude
+  // operations that need not yield the same value on repeated evaluation,
+  // such as freeze, and loads with observable effects.
+  InstructionCost Cost = 0;
+  unsigned NumLoads = 0;
+  for (Instruction &I : *Header) {
+    if (isa<PHINode, DbgInfoIntrinsic>(I))
+      continue;
+    if (auto *Load = dyn_cast<LoadInst>(&I)) {
+      if (!Load->isSimple() || mustSuppressSpeculation(*Load) ||
+          !Load->getType()->isIntegerTy(8) || ++NumLoads > 2)
+        return std::nullopt;
+    } else if (&I != Branch &&
+               !isa<GetElementPtrInst, ICmpInst, ZExtInst, TruncInst>(I) &&
+               !I.isBitwiseLogicOp() && I.getOpcode() != Instruction::Add &&
+               I.getOpcode() != Instruction::Sub) {
+      return std::nullopt;
+    }
+    if (llvm::any_of(I.operands(), [](Value *V) { return isa<UndefValue>(V); }))
+      return std::nullopt;
+    Cost += TTI.getInstructionCost(&I, TTI::TCK_CodeSize);
+  }
+  if (!Cost.isValid() || Cost > 8 * TTI::TCC_Basic)
+    return std::nullopt;
+  return Check;
+}
+
+void FirstByteCheck::insertOnVectorPath(Loop &L, BasicBlock &VectorPH,
+                                        LoopInfo &LI, DominatorTree &DT,
+                                        ScalarEvolution &SE) {
+  BasicBlock *Pred = VectorPH.getSinglePredecessor();
+  if (!Pred || !VectorPH.phis().empty())
+    return;
+
+  SE.forgetTopmostLoop(&L);
+  SE.forgetBlockAndLoopDispositions();
+  BasicBlock *CheckBB =
+      SplitEdge(Pred, &VectorPH, &DT, &LI, nullptr, "vector.first.check");
+  BasicBlock *Header = Branch->getParent();
+  auto Remap = [&](Value *V) { return Starts.lookup_or(V, V); };
+  for (Instruction &I : *Header) {
+    if (isa<PHINode, DbgInfoIntrinsic>(I) || &I == Branch)
+      continue;
+    Instruction *Copy = I.clone();
+    Copy->dropUnknownNonDebugMetadata();
+    for (Use &U : Copy->operands())
+      U.set(Remap(U.get()));
+    Copy->insertBefore(CheckBB->getTerminator()->getIterator());
+    Copy->setName(I.getName() + ".first");
+    Starts.try_emplace(&I, Copy);
+  }
+
+  // Reproduce the scalar exit's live-outs from original induction starts
+  // and cloned instructions. The loop-wide branch weights do not describe
+  // the distribution of the first byte.
+  for (PHINode &Phi : Exit->phis())
+    Phi.addIncoming(Remap(Phi.getIncomingValueForBlock(Header)), CheckBB);
+  BasicBlock *TrueBB = Branch->getSuccessor(0) == Exit ? Exit : &VectorPH;
+  BasicBlock *FalseBB = TrueBB == Exit ? &VectorPH : Exit;
+  auto *OldTerm = CheckBB->getTerminator();
+  IRBuilder<> Builder(OldTerm);
+  Builder.SetCurrentDebugLocation(Branch->getDebugLoc());
+  Builder.CreateCondBr(Remap(Branch->getCondition()), TrueBB, FalseBB);
+  OldTerm->eraseFromParent();
+  DT.insertEdge(CheckBB, Exit);
+}
+
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     ElementCount BestVF, unsigned BestUF, VPlan &BestVPlan,
     bool HasRuntimeChecks, EpilogueVectorizationKind EpilogueVecKind,
@@ -5678,7 +5799,24 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   std::optional<unsigned> OrigAverageTripCount =
       getLoopEstimatedTripCount(OrigLoop, &OrigLoopInvocationWeight);
 
+  // A deferred byte lookup is widened only when the profiled exit usually
+  // continues. A cheap scalar check handles the immediate exit even when
+  // that profile is stale and leaves the original scalar short path intact.
+  // Retaining the scalar loop preserves its exit edge, but its preheader
+  // inputs will become resume values, so capture the original starts now.
+  std::optional<FirstByteCheck> FirstCheck;
+  if (EpilogueVecKind == EpilogueVectorizationKind::None && !HasRuntimeChecks &&
+      !HasTailFolded && !Config.OptForSize && BestVF.isFixed() &&
+      BestVF.isVector() && BestUF == 1 && hasDeferredByteTableLoads() &&
+      BestVPlan.getScalarPreheader())
+    FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
+
   BestVPlan.execute(&State);
+
+  if (FirstCheck) {
+    if (BasicBlock *VectorPHBB = State.CFG.VPBB2IRBB.lookup(VectorPH))
+      FirstCheck->insertOnVectorPath(*OrigLoop, *VectorPHBB, *LI, *DT, SE);
+  }
 
   // 2.6. Maintain Loop Hints
   // Keep all loop hints from the original loop on the vector loop (we'll
