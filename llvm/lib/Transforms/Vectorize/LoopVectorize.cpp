@@ -5822,12 +5822,19 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
   if (!canReadRoundedByteScan(Input, TC, L, VF, PSE, DT, AC))
     return false;
 
-  // With at most two input bytes, the first-byte check would leave at most one
-  // byte to scan. Keep those trip counts on the scalar path.
+  // A four-byte scalar bypass avoids the setup cost of a wide vector scan
+  // when the scalar exit is a single comparison. A compound exit can lower to
+  // multiple branches per iteration, so preserve the two-byte bypass to limit
+  // the size and cost of the unrolled scalar path.
+  unsigned ScalarCutoff =
+      VF.getFixedValue() >= 32 && isa<ICmpInst>(HeaderBranch->getCondition())
+          ? 4
+          : 2;
   VPBuilder EntryBuilder(EntryCheck);
   EntryCheck->setOperand(
-      0, EntryBuilder.createICmp(CmpInst::ICMP_ULE, TC,
-                                 Plan.getConstantInt(TC->getScalarType(), 2)));
+      0, EntryBuilder.createICmp(
+             CmpInst::ICMP_ULE, TC,
+             Plan.getConstantInt(TC->getScalarType(), ScalarCutoff)));
 
   // Padding has no source-level alias tags. The no-hit edge uses the same
   // constants as exhaustion of the original scalar trip count.
