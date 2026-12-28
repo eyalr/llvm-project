@@ -6424,11 +6424,16 @@ struct ByteClassification {
   std::array<unsigned, 2> Outputs;
   std::array<SmallVector<Range, MaxRanges>, 2> Ranges;
   bool Toggle;
+  bool FoldedPredicate;
 
   static std::optional<ByteClassification>
   get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
-      const DataLayout &DL, unsigned Mask,
-      std::optional<unsigned> AdditionalMember = std::nullopt);
+      const DataLayout &DL, unsigned Mask, std::optional<bool> FoldEqualZero,
+      std::optional<unsigned> AdditionalMember);
+
+private:
+  static std::optional<ByteClassification>
+  classifyRanges(ArrayRef<unsigned> Values, bool Toggle, bool FoldedPredicate);
 };
 
 struct ByteTableAddress {
@@ -6448,6 +6453,7 @@ struct ByteTableLookup {
 std::optional<ByteClassification>
 ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
                         const DataLayout &DL, unsigned Mask,
+                        std::optional<bool> FoldEqualZero,
                         std::optional<unsigned> AdditionalMember) {
   // Recognize two constant outputs or a map that toggles fixed input bits
   // for one byte class. The latter also handles identity-or-case mappings.
@@ -6459,34 +6465,47 @@ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
     if (!C)
       return std::nullopt;
     Values[I] = C->getZExtValue() & Mask;
-    if (AdditionalMember)
-      Values[I] = Values[I] != 0 || I == *AdditionalMember;
     if (Outputs.size() <= 2 && !is_contained(Outputs, Values[I]))
       Outputs.push_back(Values[I]);
     if (Toggles.size() <= 2 && !is_contained(Toggles, Values[I] ^ I))
       Toggles.push_back(Values[I] ^ I);
-    if (Outputs.size() > 2 && Toggles.size() > 2)
+    if (!FoldEqualZero && Outputs.size() > 2 && Toggles.size() > 2)
       return std::nullopt;
   }
 
+  bool Toggle = Outputs.size() > 2;
+  if (!Toggle || (Toggles.size() <= 2 && is_contained(Toggles, 0u)))
+    if (auto Classification = classifyRanges(Values, Toggle, false))
+      return Classification;
+
+  // A zero test may still have a concise binary classification even when
+  // the masked table values themselves have too many distinct outputs or
+  // ranges. Reuse the decoded bytes and include any folded exception.
+  if (!FoldEqualZero)
+    return std::nullopt;
+  for (unsigned I = 0; I != NumBytes; ++I)
+    Values[I] = ((Values[I] == 0) == *FoldEqualZero) || AdditionalMember == I;
+  return classifyRanges(Values, false, true);
+}
+
+std::optional<ByteClassification>
+ByteClassification::classifyRanges(ArrayRef<unsigned> Values, bool Toggle,
+                                   bool FoldedPredicate) {
   ByteClassification Result;
-  Result.Toggle = Outputs.size() > 2;
-  if (Result.Toggle) {
-    if (!is_contained(Toggles, 0u))
-      return std::nullopt;
-    for (unsigned I = 0; I != NumBytes; ++I)
-      Values[I] ^= I;
-  }
+  Result.Toggle = Toggle;
+  Result.FoldedPredicate = FoldedPredicate;
+  auto ClassValue = [&](unsigned I) { return Values[I] ^ (Toggle ? I : 0); };
 
   // Build both polarities. A complement can be cheaper, particularly when
   // valid bytes make up most of the domain.
-  Result.Outputs = {Values[0], Values[0]};
+  Result.Outputs = {ClassValue(0), ClassValue(0)};
   for (unsigned Begin = 0; Begin != NumBytes;) {
     unsigned End = Begin + 1;
-    while (End != NumBytes && Values[End] == Values[Begin])
+    unsigned Value = ClassValue(Begin);
+    while (End != NumBytes && ClassValue(End) == Value)
       ++End;
-    unsigned Class = Values[Begin] != Result.Outputs[0];
-    Result.Outputs[Class] = Values[Begin];
+    unsigned Class = Value != Result.Outputs[0];
+    Result.Outputs[Class] = Value;
     Result.Ranges[Class].push_back({Begin, End});
     Begin = End;
     if (Result.Ranges[0].size() > MaxRanges &&
@@ -6661,35 +6680,46 @@ static void lowerByteClassificationTables(
           Mask = C->getZExtValue();
         }
 
+      VPInstruction *Predicate = nullptr;
+      std::optional<bool> FoldEqualZero;
+      if (auto *Test = dyn_cast_or_null<VPInstruction>(Root->getSingleUser())) {
+        CmpPredicate Pred;
+        auto *TestValue = static_cast<VPValue *>(Test);
+        if ((match(TestValue, m_ICmp(Pred, m_Specific(Root), m_ZeroInt())) ||
+             match(TestValue, m_ICmp(Pred, m_ZeroInt(), m_Specific(Root)))) &&
+            (Pred == ICmpInst::ICMP_EQ || Pred == ICmpInst::ICMP_NE)) {
+          Predicate = Test;
+          FoldEqualZero = Pred == ICmpInst::ICMP_EQ;
+        }
+      }
+
+      std::optional<unsigned> AdditionalMember;
+      if (IsDeferred && FoldEqualZero && !*FoldEqualZero) {
+        // An exception can bring the profiled predicate within the range
+        // limit. Only consume the disjunction when it is the only user of
+        // the comparison.
+        auto *Union =
+            dyn_cast_or_null<VPInstruction>(Predicate->getSingleUser());
+        const APInt *Exception;
+        if (Union &&
+            match(Union, m_c_Binary<Instruction::Or>(
+                             m_Specific(Predicate),
+                             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(Byte),
+                                            m_APInt(Exception))))) {
+          Predicate = Union;
+          AdditionalMember = Exception->getZExtValue();
+        }
+      }
+
       Type *ByteTy = Load->getType();
       auto Classification = ByteClassification::get(
           Lookup->Address.Table->getInitializer(), ByteTy,
-          Lookup->Address.IndexBits, Load->getDataLayout(), Mask);
-      if (!Classification && IsDeferred) {
-        // Folding an exception into the predicate can make one of the byte
-        // classes small enough to express as ranges. Only consume the table
-        // result when the comparison and disjunction are its sole users.
-        auto *Test = dyn_cast_or_null<VPInstruction>(Root->getSingleUser());
-        if (!Test || !match(static_cast<VPValue *>(Test),
-                            m_SpecificICmp(ICmpInst::ICMP_NE, m_Specific(Root),
-                                           m_ZeroInt())))
-          continue;
-        auto *Union = dyn_cast_or_null<VPInstruction>(Test->getSingleUser());
-        const APInt *Exception;
-        if (!Union || !match(Union, m_c_Binary<Instruction::Or>(
-                                        m_Specific(Test),
-                                        m_SpecificICmp(ICmpInst::ICMP_EQ,
-                                                       m_Specific(Byte),
-                                                       m_APInt(Exception)))))
-          continue;
-        Classification = ByteClassification::get(
-            Lookup->Address.Table->getInitializer(), ByteTy,
-            Lookup->Address.IndexBits, Load->getDataLayout(), Mask,
-            Exception->getZExtValue());
-        Root = Union;
-      }
+          Lookup->Address.IndexBits, Load->getDataLayout(), Mask, FoldEqualZero,
+          AdditionalMember);
       if (!Classification)
         continue;
+      if (Classification->FoldedPredicate)
+        Root = Predicate;
       uint64_t ProfiledRunLength =
           IsDeferred ? getProfiledByteScanRunLength(*Root, L) : 0;
       if (IsDeferred && ProfiledRunLength <= 1)
@@ -6775,21 +6805,46 @@ static void lowerByteClassificationTables(
           return false;
         auto *Bytes = VectorType::get(ByteTy, VF);
         InstructionCost Cost = RangeCost(Class, VF);
-        if (!Cost.isValid() || TTI.getNumberOfParts(Bytes) != 1 ||
+        InstructionCost PredicateCost = 0;
+        if (Classification->FoldedPredicate && !AdditionalMember) {
+          // The old plan would still perform these varying operations after
+          // collecting the table results. Charge each once per vector.
+          auto Pred = *FoldEqualZero ? ICmpInst::ICMP_EQ : ICmpInst::ICMP_NE;
+          auto *Preds = CmpInst::makeCmpResultType(Bytes);
+          PredicateCost = TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds,
+                                                Pred, CostKind);
+          if (Mask != 255)
+            PredicateCost +=
+                TTI.getArithmeticInstrCost(Instruction::And, Bytes, CostKind);
+        }
+        Align Alignment = Load->getAlign();
+        bool HasGather = TTI.isLegalMaskedGather(Bytes, Alignment) &&
+                         !TTI.forceScalarizeMaskedGather(Bytes, Alignment);
+        auto OriginalCost = LookupCost * VF.getKnownMinValue() + PredicateCost;
+        if (!HasGather && !VF.isScalable() && !IsDeferred &&
+            !TableLoad.isMasked() && Classification->FoldedPredicate &&
+            !AdditionalMember && !Byte->isDefinedOutsideLoopRegions() &&
+            !TTI.supportsEfficientVectorElementLoadStore())
+          // The vector predicate needs the results of the scalarized table
+          // loads packed into a single byte vector.
+          OriginalCost += TTI.getScalarizationOverhead(
+              Bytes, APInt::getAllOnes(VF.getFixedValue()), /*Insert=*/true,
+              /*Extract=*/false, CostKind, /*ForPoisonSrc=*/true, {},
+              TTI::VectorInstrContext::Load);
+        if (!Cost.isValid() || !OriginalCost.isValid() ||
+            TTI.getNumberOfParts(Bytes) != 1 ||
             (!Ranges[Class].empty() &&
              UseMask != ResultCost(Class, Bytes).second) ||
-            Cost >= LookupCost * VF.getKnownMinValue())
+            Cost >= OriginalCost)
           return false;
 
-        Align Alignment = Load->getAlign();
-        if (TTI.isLegalMaskedGather(Bytes, Alignment) &&
-            !TTI.forceScalarizeMaskedGather(Bytes, Alignment)) {
+        if (HasGather) {
           MemIntrinsicCostAttributes Gather(Intrinsic::masked_gather, Bytes,
                                             Lookup->GEP, TableLoad.isMasked(),
                                             Alignment, Load);
           InstructionCost GatherCost =
               TTI.getMemIntrinsicInstrCost(Gather, CostKind);
-          if (GatherCost.isValid() && Cost >= GatherCost)
+          if (GatherCost.isValid() && Cost >= GatherCost + PredicateCost)
             return false;
         }
         return true;
