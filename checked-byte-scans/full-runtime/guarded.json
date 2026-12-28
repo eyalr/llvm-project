@@ -1,0 +1,290 @@
+{
+  "candidate_llvm_sha256": "bf78b2f2da98019a5d7b7b263f2d1839c9da36411be7f2116f6ef48a2ab08752",
+  "baseline_llvm_sha256": "804231b33b7376972b0b7ea44100759cfbe96e473f57ce2b1e3dacb6cf68a118",
+  "fixture_sha256": "67ff324df872a6f7eebacbf21cae7a35b95b674a0ab39508209909b2285ea160",
+  "cpu": 4,
+  "targets": {
+    "x86_64_haswell": {
+      "triple": "x86_64-unknown-linux-gnu",
+      "cpu": "haswell",
+      "elf_machine": 62,
+      "default": {
+        "functions": {
+          "count_zero": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_seeded": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_reversed": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_negated": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_custom": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_custom_negated": {
+            "main": {
+              "vf": 16,
+              "uf": 1,
+              "step": 16,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_irregular": {
+            "main_vf": 4,
+            "epilogue_vf": 4,
+            "table_lookup": true
+          },
+          "count_shifted": {
+            "main_vf": 4,
+            "epilogue_vf": 4,
+            "table_lookup": true
+          }
+        },
+        "verified_scalar_popcnt": true,
+        "runtime": {
+          "loop_vectorize": {
+            "page_bytes": 4096,
+            "input_cases": 27400,
+            "oracle_calls": 2411200,
+            "crossed_32_bit_boundary": 279211,
+            "wrapped_64_bit_count": 574800,
+            "wide_inputs_crossed_32_bit_boundary": 183753,
+            "wide_inputs_wrapped_64_bit_count": 389787
+          },
+          "instcombine": {
+            "page_bytes": 4096,
+            "input_cases": 27400,
+            "oracle_calls": 2411200,
+            "crossed_32_bit_boundary": 279211,
+            "wrapped_64_bit_count": 574800,
+            "wide_inputs_crossed_32_bit_boundary": 183753,
+            "wide_inputs_wrapped_64_bit_count": 389787
+          }
+        }
+      },
+      "forced_uf2": {
+        "functions": {
+          "count_zero": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_seeded": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_reversed": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_negated": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_custom": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_custom_negated": {
+            "main": {
+              "vf": 8,
+              "uf": 2,
+              "step": 16,
+              "scalar_count_updates": 2,
+              "table_lookup": false
+            },
+            "epilogue": {
+              "vf": 4,
+              "uf": 1,
+              "step": 4,
+              "scalar_count_updates": 1,
+              "table_lookup": false
+            }
+          },
+          "count_irregular": {
+            "main_vf": 4,
+            "epilogue_vf": null,
+            "table_lookup": true
+          },
+          "count_shifted": {
+            "main_vf": 4,
+            "epilogue_vf": null,
+            "table_lookup": true
+          }
+        },
+        "verified_scalar_popcnt": true,
+        "runtime": {
+          "loop_vectorize": {
+            "page_bytes": 4096,
+            "input_cases": 27400,
+            "oracle_calls": 2411200,
+            "crossed_32_bit_boundary": 279211,
+            "wrapped_64_bit_count": 574800,
+            "wide_inputs_crossed_32_bit_boundary": 183753,
+            "wide_inputs_wrapped_64_bit_count": 389787
+          },
+          "instcombine": {
+            "page_bytes": 4096,
+            "input_cases": 27400,
+            "oracle_calls": 2411200,
+            "crossed_32_bit_boundary": 279211,
+            "wrapped_64_bit_count": 574800,
+            "wide_inputs_crossed_32_bit_boundary": 183753,
+            "wide_inputs_wrapped_64_bit_count": 389787
+          }
+        }
+      },
+      "no_popcnt": {
+        "matches_baseline": true
+      }
+    },
+    "x86_64_baseline": {
+      "triple": "x86_64-unknown-linux-gnu",
+      "cpu": "x86-64",
+      "elf_machine": 62,
+      "matches_baseline": true
+    },
+    "aarch64_baseline": {
+      "triple": "aarch64-unknown-linux-gnu",
+      "cpu": "generic",
+      "elf_machine": 183,
+      "matches_baseline": true
+    }
+  }
+}

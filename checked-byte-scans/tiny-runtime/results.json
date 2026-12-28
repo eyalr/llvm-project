@@ -1,0 +1,62 @@
+{
+  "candidate_llvm_sha256": "bf78b2f2da98019a5d7b7b263f2d1839c9da36411be7f2116f6ef48a2ab08752",
+  "kernel_source_sha256": "d96578ee427fbdf134b59013ff5afbde2d73085d8254ee9abbd1c3041247ceb3",
+  "oracle_source_sha256": "cea29ac82f7da5b7a69b9e14756090e15425d1a246985375ebe396c86558d856",
+  "git": {
+    "archive_sha256": "70130ac46c6d5e2f0fee99213b9dfe2ab9b47807863410e1a95d8bbce00fd76b",
+    "file_sha256": {
+      "blame.c": "8bcbbadf3cc02bb2725d71175d37e064e65e40a77bc09de2a2fa642a76eed7c3",
+      "apply.c": "739942489c44ed888bb3415a783b126b6835ac005b5048f71ee875f19d1f36aa",
+      "diff.c": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78",
+      "ctype.c": "ef2be0e95b607f509f1fc1cc6ed458bba0a2ae3f9cb94fcf799c3cd54b10a4d8",
+      "sane-ctype.h": "1ce24228b4ae191d12e330e90e71ed50d79e86074bd31fc109452917d5bb6e21"
+    }
+  },
+  "cpu": 4,
+  "march": "x86-64-v3",
+  "plan_verification": {
+    "after_vectorization": {
+      "entry_threshold": 4,
+      "step_byte_offsets": [
+        0,
+        1,
+        2
+      ],
+      "main_vf": 16,
+      "vector_cleanup_vf": 4,
+      "count_ir_sha256": "d809aee567a33f3c3cfcf2412df23c9fd9e6c39a8e0786ecbe6573371e730d52"
+    },
+    "after_default_o3": {
+      "entry_threshold": 4,
+      "step_byte_offsets": [
+        0,
+        1,
+        2
+      ],
+      "main_vf": 16,
+      "vector_cleanup_vf": 4,
+      "count_ir_sha256": "0142919da2903b2f38df028f0f37cea90b5c27433d78c77209d147175a271caa"
+    }
+  },
+  "analysis_verifiers": [
+    "-verify-each",
+    "-vplan-verify-each",
+    "-verify-dom-info",
+    "-verify-loop-info",
+    "-verify-scev"
+  ],
+  "rejected_without_popcnt": true,
+  "native_count_bytes": 418,
+  "native_count_sha256": "08ccc11f1f3383f5d41199542dae86c0716817c2680d0795acb8d0c2df1b1330",
+  "native_matches_replay": true,
+  "runtime": {
+    "page_bytes": 4096,
+    "maximum_length": 192,
+    "zero_length_calls": 2,
+    "one_byte_calls": 512,
+    "two_byte_calls": 131072,
+    "three_byte_calls": 33554432,
+    "longer_calls": 193536,
+    "oracle_calls": 33879554
+  }
+}

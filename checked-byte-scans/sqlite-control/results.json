@@ -1,0 +1,158 @@
+{
+  "cpu": 5,
+  "trials": 21,
+  "corpora": {
+    "git_diff": {
+      "basename": "diff.c",
+      "sha256": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78",
+      "bytes": 208833,
+      "lf_records": 7391
+    },
+    "git_patch": {
+      "basename": "git-t4100-apply3.patch",
+      "sha256": "913b0d81b313aebae33816a46c7a82401537f6ab393766edd2f0cc5da4e474bf",
+      "bytes": 13093,
+      "lf_records": 567
+    },
+    "twitter": {
+      "basename": "twitter.json",
+      "sha256": "30721e496a8d73cfc50658923c34eb2c0fbe15ee6835005e43ee624d8dedf200",
+      "bytes": 631515,
+      "lf_records": 15482
+    }
+  },
+  "sqlite_sources": {
+    "sqlite3.c": "e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8",
+    "shell.c": "c446ff8f3109335ce6d0731b6f7d65e57f1d1747c9bfc8b18b50db8f48cd253a"
+  },
+  "executables": {
+    "main": {
+      "sha256": "2aab0b7f2128ebb91fd4317e09875e34914291be1778637856d628cb4b740aab",
+      "file_bytes": 1714392,
+      "text_sha256": "9427d6834ded4c2db1ac04d0be80e63dea498da7f866523246c51601678c380b",
+      "text_bytes": 1298782
+    },
+    "tail": {
+      "sha256": "a6b327d3c1222ce2757bb54fc1724760a2dc0ef3a2f578d506d2ac5ed99c16c9",
+      "file_bytes": 1714392,
+      "text_sha256": "423c82df280b31e446f19bdd816b47301e2855570c7bd924dad2197304d2dc96",
+      "text_bytes": 1299438
+    },
+    "final": {
+      "sha256": "a6b327d3c1222ce2757bb54fc1724760a2dc0ef3a2f578d506d2ac5ed99c16c9",
+      "file_bytes": 1714392,
+      "text_sha256": "423c82df280b31e446f19bdd816b47301e2855570c7bd924dad2197304d2dc96",
+      "text_bytes": 1299438
+    }
+  },
+  "modes": {
+    "whole_file": {
+      "queries_per_batch": 6,
+      "expected_rows": [
+        "git_diff|1|208833|1|1|0|1",
+        "git_patch|1|13093|1|0|0|1",
+        "twitter|1|631515|0|1|0|1"
+      ],
+      "variants": {
+        "main": {
+          "median_cpu_ms_per_batch": 59.107508,
+          "median_peak_rss_kib": 13608,
+          "max_peak_rss_kib": 13608
+        },
+        "tail": {
+          "median_cpu_ms_per_batch": 53.462467,
+          "median_peak_rss_kib": 13668,
+          "max_peak_rss_kib": 13668
+        },
+        "final": {
+          "median_cpu_ms_per_batch": 53.056216,
+          "median_peak_rss_kib": 13588,
+          "max_peak_rss_kib": 13588
+        }
+      },
+      "comparisons": [
+        {
+          "reference": "main",
+          "candidate": "tail",
+          "median_cpu_speedup": 1.1040967080126327,
+          "median_95_interval": [
+            1.0661763139362799,
+            1.1275015062784939
+          ]
+        },
+        {
+          "reference": "main",
+          "candidate": "final",
+          "median_cpu_speedup": 1.1183882943605472,
+          "median_95_interval": [
+            1.0671933143517058,
+            1.1467167044584181
+          ]
+        },
+        {
+          "reference": "tail",
+          "candidate": "final",
+          "median_cpu_speedup": 1.0108810848109306,
+          "median_95_interval": [
+            0.9820828105068561,
+            1.0755413428992682
+          ]
+        }
+      ]
+    },
+    "per_line": {
+      "queries_per_batch": 2,
+      "expected_rows": [
+        "git_diff|7391|201442|1578|1|0|59",
+        "git_patch|567|12526|5|0|0|7",
+        "twitter|15482|616033|0|33|565|454"
+      ],
+      "variants": {
+        "main": {
+          "median_cpu_ms_per_batch": 62.541212,
+          "median_peak_rss_kib": 5572,
+          "max_peak_rss_kib": 5572
+        },
+        "tail": {
+          "median_cpu_ms_per_batch": 63.282164,
+          "median_peak_rss_kib": 5520,
+          "max_peak_rss_kib": 5520
+        },
+        "final": {
+          "median_cpu_ms_per_batch": 62.87578,
+          "median_peak_rss_kib": 5652,
+          "max_peak_rss_kib": 5652
+        }
+      },
+      "comparisons": [
+        {
+          "reference": "main",
+          "candidate": "tail",
+          "median_cpu_speedup": 1.0078479775282136,
+          "median_95_interval": [
+            0.9655095854903714,
+            1.0438013640993893
+          ]
+        },
+        {
+          "reference": "main",
+          "candidate": "final",
+          "median_cpu_speedup": 1.006324299968736,
+          "median_95_interval": [
+            0.9674447985520104,
+            1.0592278354680178
+          ]
+        },
+        {
+          "reference": "tail",
+          "candidate": "final",
+          "median_cpu_speedup": 1.00781977161383,
+          "median_95_interval": [
+            0.9836887880138504,
+            1.0556693814510458
+          ]
+        }
+      ]
+    }
+  }
+}
