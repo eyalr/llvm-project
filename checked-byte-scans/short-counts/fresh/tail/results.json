@@ -1,0 +1,102 @@
+{
+  "march": "x86-64-v3",
+  "passes": "default<O3>",
+  "kernel_source_sha256": "d96578ee427fbdf134b59013ff5afbde2d73085d8254ee9abbd1c3041247ceb3",
+  "git": {
+    "archive_sha256": "70130ac46c6d5e2f0fee99213b9dfe2ab9b47807863410e1a95d8bbce00fd76b",
+    "file_sha256": {
+      "blame.c": "8bcbbadf3cc02bb2725d71175d37e064e65e40a77bc09de2a2fa642a76eed7c3",
+      "apply.c": "739942489c44ed888bb3415a783b126b6835ac005b5048f71ee875f19d1f36aa",
+      "diff.c": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78",
+      "ctype.c": "ef2be0e95b607f509f1fc1cc6ed458bba0a2ae3f9cb94fcf799c3cd54b10a4d8",
+      "sane-ctype.h": "1ce24228b4ae191d12e330e90e71ed50d79e86074bd31fc109452917d5bb6e21"
+    }
+  },
+  "clang": "$BUILD/ws/inst/usr/lib/llvm-24/bin/clang",
+  "opt": "$BUILD/ws/livegen/bin/opt",
+  "llc": "$BUILD/ws/livegen/bin/llc",
+  "opt_args": [],
+  "llc_args": [
+    "-O3",
+    "-relocation-model=pic"
+  ],
+  "reference": "short-counts/forward/results.json",
+  "variants": {
+    "tail": {
+      "soname": "libLLVM.so.24.0git",
+      "library": "$BUILD/ws/livegen/lib/libLLVM.so.24.0git",
+      "dso_sha256": "2e9c0925b5a464c639bd02d15165eccf9e1af7315cba8617e2d274db271ad7ad",
+      "text_section_bytes": 2912,
+      "kernels": {
+        "alnum": {
+          "bytes": 524,
+          "text_sha256": "e80bb08406944e537b3ffd4be47175b28ed37f48c43e5f28585e537d4b4854b3"
+        },
+        "nonalnum": {
+          "bytes": 380,
+          "text_sha256": "921dd65ef4c8890dd2f55e65a74d729ed19203e899faa8fac372738e25f0011b"
+        },
+        "count": {
+          "bytes": 578,
+          "text_sha256": "e08cd40ef86703898beb8dce60eb74ffda724e11b1c3000e8c90f3c32823ac46"
+        },
+        "filter": {
+          "bytes": 368,
+          "text_sha256": "579e545d05691415e64bfc1655d09d45c9610f67ffba0aac7c9625402c696703"
+        },
+        "digit": {
+          "bytes": 304,
+          "text_sha256": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766"
+        },
+        "blame": {
+          "bytes": 736,
+          "text_sha256": "774c8782d5de5e1cf61f56c5e10207c191a1dfb58201dc1232e5a3558bcbffff"
+        }
+      },
+      "benchmark_comparison": {
+        "count": {
+          "matches": true,
+          "reference_bytes": 578,
+          "reference_text_sha256": "e08cd40ef86703898beb8dce60eb74ffda724e11b1c3000e8c90f3c32823ac46"
+        },
+        "blame": {
+          "matches": true,
+          "reference_bytes": 736,
+          "reference_text_sha256": "774c8782d5de5e1cf61f56c5e10207c191a1dfb58201dc1232e5a3558bcbffff"
+        }
+      },
+      "replay_comparison": {
+        "alnum": {
+          "matches": true,
+          "reference_bytes": 524,
+          "reference_text_sha256": "e80bb08406944e537b3ffd4be47175b28ed37f48c43e5f28585e537d4b4854b3"
+        },
+        "nonalnum": {
+          "matches": true,
+          "reference_bytes": 380,
+          "reference_text_sha256": "921dd65ef4c8890dd2f55e65a74d729ed19203e899faa8fac372738e25f0011b"
+        },
+        "count": {
+          "matches": true,
+          "reference_bytes": 578,
+          "reference_text_sha256": "e08cd40ef86703898beb8dce60eb74ffda724e11b1c3000e8c90f3c32823ac46"
+        },
+        "filter": {
+          "matches": true,
+          "reference_bytes": 368,
+          "reference_text_sha256": "579e545d05691415e64bfc1655d09d45c9610f67ffba0aac7c9625402c696703"
+        },
+        "digit": {
+          "matches": true,
+          "reference_bytes": 304,
+          "reference_text_sha256": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766"
+        },
+        "blame": {
+          "matches": true,
+          "reference_bytes": 736,
+          "reference_text_sha256": "774c8782d5de5e1cf61f56c5e10207c191a1dfb58201dc1232e5a3558bcbffff"
+        }
+      }
+    }
+  }
+}
