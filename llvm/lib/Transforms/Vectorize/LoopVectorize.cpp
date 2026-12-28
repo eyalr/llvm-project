@@ -9143,6 +9143,806 @@ static void preparePlanForEpilogueVectorLoop(
                  EpilogueLoopStep, SE);
 }
 
+// Vectorize a byte scan whose only non-unit step consumes a particular
+// adjacent pair. The matcher proves that each counter is an independent
+// sum of single-byte and pair contributions.
+namespace {
+
+struct ByteScanCounter {
+  PHINode *Phi;
+  APInt Singles;
+  bool Pair;
+};
+
+struct ByteScan {
+  PHINode *Index;
+  Value *Base;
+  Value *Length;
+  unsigned Trigger;
+  unsigned Follower;
+  SmallVector<ByteScanCounter, 12> Counters;
+};
+
+constexpr unsigned MaxByteScanBlocks = 24;
+constexpr unsigned MaxByteScanCounters = 16;
+
+struct ByteScanAffine {
+  PHINode *Source;
+  unsigned Delta;
+};
+
+struct ByteScanStep {
+  SmallVector<ByteScanAffine, MaxByteScanCounters> Counters;
+  unsigned Advance;
+  bool ReadLookahead = false;
+};
+
+// Interpret one iteration up to the latch branch. Byte comparisons are
+// concrete and recurrences are affine in the header PHIs. The only other
+// symbolic condition is whether the guarded second byte is available.
+class ByteScanProof {
+  Loop &L;
+  ByteScan &Scan;
+  BasicBlock *Latch;
+  LoadInst *Current;
+  LoadInst *Lookahead;
+  BinaryOperator *NextIndex;
+  ICmpInst *LatchTest;
+  ICmpInst *Guard = nullptr;
+  ICmpInst *FollowerTest = nullptr;
+  DenseMap<BasicBlock *, BasicBlock *> Path;
+
+  std::optional<ByteScanAffine> affine(Value *V) {
+    unsigned Delta = 0;
+    // PHIs may chain through multiple merge blocks on the selected path.
+    for (unsigned I = 0; I != 2 * MaxByteScanBlocks; ++I) {
+      if (auto *Phi = dyn_cast<PHINode>(V)) {
+        if (Phi->getParent() == L.getHeader())
+          return ByteScanAffine{Phi, Delta};
+        auto It = Path.find(Phi->getParent());
+        if (It == Path.end())
+          return std::nullopt;
+        V = Phi->getIncomingValueForBlock(It->second);
+      } else if (auto *Add = dyn_cast<BinaryOperator>(V)) {
+        // preflight() has checked every addition and its constant operand.
+        if (!L.contains(Add->getParent()) || ++Delta > 2)
+          return std::nullopt;
+        V = Add->getOperand(0);
+      } else {
+        return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  }
+
+public:
+  ByteScanProof(Loop &L, ByteScan &Scan, BasicBlock *Latch, LoadInst *Current,
+                LoadInst *Lookahead, BinaryOperator *NextIndex,
+                ICmpInst *LatchTest)
+      : L(L), Scan(Scan), Latch(Latch), Current(Current), Lookahead(Lookahead),
+        NextIndex(NextIndex), LatchTest(LatchTest) {}
+
+  bool preflight() {
+    // Reject effects and unsupported computations even in CFG blocks no
+    // concrete byte can reach. Bound the analysis independently of IR size.
+    unsigned NumInstructions = 0;
+    for (BasicBlock *Block : L.blocks()) {
+      for (Instruction &I : *Block) {
+        if (++NumInstructions > 128)
+          return false;
+        if (&I == Current || &I == Lookahead ||
+            &I == Current->getPointerOperand() ||
+            &I == Lookahead->getPointerOperand())
+          continue;
+        if (auto *Phi = dyn_cast<PHINode>(&I)) {
+          if (Phi->getNumIncomingValues() > 64 ||
+              (!I.getType()->isIntegerTy(32) && !I.getType()->isIntegerTy(64)))
+            return false;
+          continue;
+        }
+        if (auto *Add = dyn_cast<BinaryOperator>(&I)) {
+          auto *One = dyn_cast<ConstantInt>(Add->getOperand(1));
+          if (Add->getOpcode() != Instruction::Add || !One || !One->isOne() ||
+              Add->hasNoSignedWrap() ||
+              (!Add->getType()->isIntegerTy(64) &&
+               (!Add->getType()->isIntegerTy(32) || Add->hasNoUnsignedWrap())))
+            return false;
+          continue;
+        }
+        if (auto *Cmp = dyn_cast<ICmpInst>(&I)) {
+          if (Cmp->hasSameSign())
+            return false;
+          if (Cmp == LatchTest)
+            continue;
+          if (Cmp->getPredicate() == ICmpInst::ICMP_ULT &&
+              Cmp->getOperand(0) == NextIndex &&
+              Cmp->getOperand(1) == Scan.Length && !Guard) {
+            Guard = Cmp;
+            continue;
+          }
+          if (Cmp->getOperand(0) == Current &&
+              isa<ConstantInt>(Cmp->getOperand(1)))
+            continue;
+          if (Cmp->getOperand(0) == Lookahead && Cmp->isEquality() &&
+              !FollowerTest) {
+            if (auto *Byte = dyn_cast<ConstantInt>(Cmp->getOperand(1))) {
+              Scan.Follower = Byte->getZExtValue();
+              FollowerTest = Cmp;
+              continue;
+            }
+          }
+          return false;
+        }
+        if (auto *Switch = dyn_cast<SwitchInst>(&I)) {
+          if (Switch->getCondition() != Current || Switch->getNumCases() > 32)
+            return false;
+          continue;
+        }
+        if (!isa<CondBrInst, UncondBrInst>(&I))
+          return false;
+      }
+    }
+    return Guard && FollowerTest;
+  }
+
+  std::optional<ByteScanStep> step(unsigned Byte, bool HasNext,
+                                   bool FollowerMatches) {
+    ByteScanStep Step;
+    Path.clear();
+    BasicBlock *Block = L.getHeader();
+    Path.insert({Block, L.getLoopPreheader()});
+
+    while (true) {
+      if (Block == Lookahead->getParent()) {
+        if (!HasNext)
+          return std::nullopt;
+        Step.ReadLookahead = true;
+      }
+      if (Block == Latch)
+        break;
+
+      BasicBlock *Successor;
+      if (auto *Switch = dyn_cast<SwitchInst>(Block->getTerminator())) {
+        Successor = Switch->getDefaultDest();
+        for (auto Case : Switch->cases())
+          if (Case.getCaseValue()->equalsInt(Byte)) {
+            Successor = Case.getCaseSuccessor();
+            break;
+          }
+      } else if (auto *Br = dyn_cast<CondBrInst>(Block->getTerminator())) {
+        auto *Cmp = dyn_cast<ICmpInst>(Br->getCondition());
+        bool Cond;
+        if (Cmp == Guard) {
+          Cond = HasNext;
+        } else if (Cmp == FollowerTest && Step.ReadLookahead) {
+          Cond = FollowerMatches == (Cmp->getPredicate() == ICmpInst::ICMP_EQ);
+        } else if (Cmp && L.contains(Cmp->getParent()) &&
+                   Cmp->getOperand(0) == Current) {
+          auto *C = cast<ConstantInt>(Cmp->getOperand(1));
+          Cond = ICmpInst::compare(APInt(8, Byte), C->getValue(),
+                                   Cmp->getPredicate());
+        } else {
+          return std::nullopt;
+        }
+        Successor = Br->getSuccessor(Cond ? 0 : 1);
+      } else {
+        Successor = cast<UncondBrInst>(Block->getTerminator())->getSuccessor(0);
+      }
+      if (!L.contains(Successor) || !Path.insert({Successor, Block}).second)
+        return std::nullopt;
+      Block = Successor;
+    }
+
+    auto Next = affine(Scan.Index->getIncomingValueForBlock(Latch));
+    if (!Next || Next->Source != Scan.Index ||
+        (Next->Delta != 1 && Next->Delta != 2))
+      return std::nullopt;
+    Step.Advance = Next->Delta;
+    for (const ByteScanCounter &Counter : Scan.Counters) {
+      auto Count = affine(Counter.Phi->getIncomingValueForBlock(Latch));
+      if (!Count || Count->Delta > 1 || !Count->Source->getType()->isIntegerTy(32))
+        return std::nullopt;
+      Step.Counters.push_back(*Count);
+    }
+    return Step;
+  }
+};
+
+static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
+  BasicBlock *Header = L.getHeader();
+  auto *Switch = dyn_cast<SwitchInst>(Header->getTerminator());
+  if (!Switch || !Switch->getCondition()->getType()->isIntegerTy(8) ||
+      L.getNumBlocks() > MaxByteScanBlocks || !L.getSubLoops().empty() ||
+      !Header->hasNPredecessors(2))
+    return std::nullopt;
+  for (BasicBlock *Block : L.blocks())
+    if (Block->getTerminator()->getNumSuccessors() > 33)
+      return std::nullopt;
+  if (!L.isLoopSimplifyForm())
+    return std::nullopt;
+
+  BasicBlock *Preheader = L.getLoopPreheader();
+  BasicBlock *Latch = L.getLoopLatch();
+  if (!Preheader || !isa<UncondBrInst>(Preheader->getTerminator()) || !Latch ||
+      L.getExitingBlock() != Latch)
+    return std::nullopt;
+  auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+  if (!LatchBr || LatchBr->getSuccessor(0) != Header ||
+      L.contains(LatchBr->getSuccessor(1)))
+    return std::nullopt;
+  auto *LatchTest = dyn_cast<ICmpInst>(LatchBr->getCondition());
+  if (!LatchTest || LatchTest->getParent() != Latch ||
+      LatchTest->getPredicate() != ICmpInst::ICMP_ULT)
+    return std::nullopt;
+  Value *Length = LatchTest->getOperand(1);
+  if (!Length->getType()->isIntegerTy(64) || !L.isLoopInvariant(Length))
+    return std::nullopt;
+
+  // A loop without natural subloops can still contain an irreducible cycle.
+  // Verify the whole region is acyclic after cutting the latch backedge.
+  SmallPtrSet<BasicBlock *, MaxByteScanBlocks> Finished, Active;
+  auto IsAcyclic = [&](auto &&Visit, BasicBlock *Block) -> bool {
+    if (Finished.contains(Block))
+      return true;
+    if (!Active.insert(Block).second)
+      return false;
+    if (Block != Latch)
+      for (BasicBlock *Succ : successors(Block))
+        if (!L.contains(Succ) || !Visit(Visit, Succ))
+          return false;
+    Active.erase(Block);
+    Finished.insert(Block);
+    return true;
+  };
+  if (!IsAcyclic(IsAcyclic, Header) || Finished.size() != L.getNumBlocks())
+    return std::nullopt;
+
+  const DataLayout &DL = Header->getDataLayout();
+  if (DL.getPointerSizeInBits(0) != 64 || DL.getIndexSizeInBits(0) != 64 ||
+      DL.isNonIntegralAddressSpace(0))
+    return std::nullopt;
+  auto GetByteGEP = [](LoadInst *Load) -> GetElementPtrInst * {
+    if (!Load || !Load->isSimple() || !Load->getType()->isIntegerTy(8) ||
+        Load->getPointerAddressSpace() != 0)
+      return nullptr;
+    auto *GEP = dyn_cast<GetElementPtrInst>(Load->getPointerOperand());
+    if (!GEP || !GEP->isInBounds() || GEP->getNumIndices() != 1 ||
+        !GEP->getSourceElementType()->isIntegerTy(8))
+      return nullptr;
+    return GEP;
+  };
+
+  auto *Current = dyn_cast<LoadInst>(Switch->getCondition());
+  auto *CurrentGEP = GetByteGEP(Current);
+  if (!CurrentGEP || Current->getParent() != Header ||
+      CurrentGEP->getParent() != Header)
+    return std::nullopt;
+  auto *Index = dyn_cast<PHINode>(CurrentGEP->getOperand(1));
+  Value *Base = CurrentGEP->getPointerOperand();
+  if (!Index || Index->getParent() != Header ||
+      !Index->getType()->isIntegerTy(64) || !L.isLoopInvariant(Base) ||
+      LatchTest->getOperand(0) != Index->getIncomingValueForBlock(Latch) ||
+      !isGuaranteedNotToBeUndefOrPoison(Base, nullptr, Preheader->getTerminator(),
+                                        &DT) ||
+      !isGuaranteedNotToBeUndefOrPoison(Length, nullptr,
+                                        Preheader->getTerminator(), &DT))
+    return std::nullopt;
+
+  ByteScan Scan{Index, Base, Length, 0, 0, {}};
+  for (PHINode &Phi : Header->phis()) {
+    auto *Seed = dyn_cast<ConstantInt>(Phi.getIncomingValueForBlock(Preheader));
+    if (!Seed || !Seed->isZero())
+      return std::nullopt;
+    if (&Phi == Index)
+      continue;
+    if (!Phi.getType()->isIntegerTy(32) ||
+        Scan.Counters.size() == MaxByteScanCounters)
+      return std::nullopt;
+    Scan.Counters.push_back({&Phi, APInt(256, 0), false});
+  }
+  if (Scan.Counters.empty())
+    return std::nullopt;
+
+  LoadInst *Lookahead = nullptr;
+  BinaryOperator *NextIndex = nullptr;
+  // Any extra load must also be a byte load, from the same base at Index + 1.
+  unsigned NumInstructions = 0;
+  for (BasicBlock *Block : L.blocks()) {
+    for (Instruction &I : *Block) {
+      if (++NumInstructions > 128)
+        return std::nullopt;
+      auto *Load = dyn_cast<LoadInst>(&I);
+      if (!Load || Load == Current)
+        continue;
+      auto *GEP = GetByteGEP(Load);
+      if (Lookahead || !GEP || !L.contains(GEP->getParent()) ||
+          GEP->getPointerOperand() != Base)
+        return std::nullopt;
+      NextIndex = dyn_cast<BinaryOperator>(GEP->getOperand(1));
+      if (!NextIndex || !L.contains(NextIndex->getParent()) ||
+          NextIndex->getOpcode() != Instruction::Add ||
+          NextIndex->getOperand(0) != Index)
+        return std::nullopt;
+      Lookahead = Load;
+    }
+  }
+  if (!Lookahead)
+    return std::nullopt;
+
+  ByteScanProof Proof(L, Scan, Latch, Current, Lookahead, NextIndex, LatchTest);
+  if (!Proof.preflight())
+    return std::nullopt;
+
+  DenseMap<PHINode *, unsigned> CounterNumbers;
+  for (auto [I, Counter] : enumerate(Scan.Counters))
+    CounterNumbers.try_emplace(Counter.Phi, I);
+
+  // A duplicated PHI may take its new value from another PHI whenever their
+  // transition signatures and zero seeds agree. This is an inductive equality
+  // even across wraparound.
+  SmallVector<unsigned, MaxByteScanCounters> Dependencies(Scan.Counters.size(),
+                                                          0);
+  auto Record = [&](const ByteScanStep &Step, unsigned Byte, bool Pair) {
+    for (auto [I, Count] : enumerate(Step.Counters)) {
+      auto Source = CounterNumbers.find(Count.Source);
+      if (Source == CounterNumbers.end())
+        return false;
+      Dependencies[I] |= 1u << Source->second;
+      ByteScanCounter &Counter = Scan.Counters[I];
+      if (Pair)
+        Counter.Pair = Count.Delta == 1;
+      else if (Count.Delta == 1)
+        Counter.Singles.setBit(Byte);
+    }
+    return true;
+  };
+
+  bool FoundTrigger = false;
+  for (unsigned Byte = 0; Byte != 256; ++Byte) {
+    auto Alone = Proof.step(Byte, false, false);
+    auto Followed = Proof.step(Byte, true, false);
+    if (!Alone || !Followed || Alone->Advance != 1 || Followed->Advance != 1)
+      return std::nullopt;
+    for (auto [I, Count] : enumerate(Followed->Counters))
+      if (Count.Delta != Alone->Counters[I].Delta)
+        return std::nullopt;
+    // Record both sets of dependencies in case the increments are equal, but
+    // the paths copy different recurrences.
+    if (!Record(*Alone, Byte, false) || !Record(*Followed, Byte, false))
+      return std::nullopt;
+    if (!Followed->ReadLookahead)
+      continue;
+    if (FoundTrigger || Byte == Scan.Follower)
+      return std::nullopt;
+    auto Pair = Proof.step(Byte, true, true);
+    if (!Pair || !Pair->ReadLookahead || Pair->Advance != 2 ||
+        !Record(*Pair, Byte, true))
+      return std::nullopt;
+    Scan.Trigger = Byte;
+    FoundTrigger = true;
+  }
+  if (!FoundTrigger)
+    return std::nullopt;
+
+  for (auto [I, Counter] : enumerate(Scan.Counters))
+    for (auto [J, Source] : enumerate(Scan.Counters))
+      if ((Dependencies[I] & (1u << J)) &&
+          (Counter.Singles != Source.Singles || Counter.Pair != Source.Pair))
+        return std::nullopt;
+  return Scan;
+}
+
+constexpr unsigned ByteScanWidth = 32;
+
+struct ByteScanRange {
+  unsigned Begin;
+  unsigned End;
+
+  unsigned cost() const {
+    return End == Begin + 1 || Begin == 0 || End == 256 ? 1 : 2;
+  }
+};
+
+static SmallVector<ByteScanRange, 8> getByteScanRanges(APInt Bytes) {
+  SmallVector<ByteScanRange, 8> Ranges;
+  while (!Bytes.isZero()) {
+    unsigned Begin = Bytes.countr_zero();
+    unsigned End = Begin + Bytes.lshr(Begin).countr_one();
+    Ranges.push_back({Begin, End});
+    Bytes.clearBits(Begin, End);
+  }
+  return Ranges;
+}
+
+static unsigned getByteScanRangeCost(ArrayRef<ByteScanRange> Ranges) {
+  unsigned Cost = 0;
+  for (const ByteScanRange &Range : Ranges)
+    Cost += Range.cost() + 1;
+  return Cost;
+}
+
+struct ByteScanClass {
+  APInt Bytes;
+  SmallVector<ByteScanRange, 8> Ranges;
+  SmallVector<unsigned, 4> Sum;
+  bool Invert = false;
+};
+
+static SmallVector<ByteScanClass, 8> planByteScanClasses(const ByteScan &Scan) {
+  SmallVector<APInt, 8> Classes;
+  for (const ByteScanCounter &Counter : Scan.Counters)
+    if (!is_contained(Classes, Counter.Singles))
+      Classes.push_back(Counter.Singles);
+  llvm::stable_sort(Classes, [](const APInt &A, const APInt &B) {
+    return A.popcount() < B.popcount();
+  });
+
+  SmallVector<ByteScanClass, 8> Plan;
+  for (const APInt &Bytes : Classes) {
+    auto Ranges = getByteScanRanges(Bytes);
+    auto Complement = getByteScanRanges(~Bytes);
+    bool Invert =
+        getByteScanRangeCost(Complement) < getByteScanRangeCost(Ranges);
+    ByteScanClass &Class = Plan.emplace_back(ByteScanClass{
+        Bytes, Invert ? std::move(Complement) : std::move(Ranges), {}, Invert});
+
+    // If earlier classes partition the complement, compute the class count
+    // using their totals outside the vector loop. Try the largest sets first.
+    APInt Remaining = ~Bytes;
+    for (unsigned I = Plan.size() - 1; I != 0 && !Remaining.isZero(); --I) {
+      const APInt &Part = Plan[I - 1].Bytes;
+      if (Part.isZero() || (Part & Remaining) != Part)
+        continue;
+      Class.Sum.push_back(I - 1);
+      Remaining ^= Part;
+    }
+    if (Remaining.isZero()) {
+      Class.Ranges.clear();
+      Class.Invert = true;
+    } else {
+      Class.Sum.clear();
+    }
+  }
+  return Plan;
+}
+
+static bool canLowerByteScan(LLVMContext &Ctx, const TargetTransformInfo &TTI,
+                             ArrayRef<ByteScanClass> Classes) {
+  auto *Word = Type::getInt32Ty(Ctx);
+  auto *Bytes = FixedVectorType::get(Type::getInt8Ty(Ctx), ByteScanWidth);
+  auto *Mask = FixedVectorType::get(Type::getInt1Ty(Ctx), ByteScanWidth);
+  constexpr auto Kind = TTI::TCK_RecipThroughput;
+  InstructionCost Load =
+      TTI.getMemoryOpCost(Instruction::Load, Bytes, Align(1), 0, Kind);
+  InstructionCost Add =
+      TTI.getArithmeticInstrCost(Instruction::Add, Word, Kind);
+  InstructionCost Popcount =
+      TTI.getIntrinsicInstrCost({Intrinsic::ctpop, Word, {Word}}, Kind);
+  InstructionCost MaskCast =
+      TTI.getCastInstrCost(Instruction::BitCast, Word, Mask,
+                           TTI::CastContextHint::None, Kind);
+  if (!Load.isValid() || !Add.isValid() || !Popcount.isValid() ||
+      !MaskCast.isValid() || Popcount > Add || MaskCast > Add)
+    return false;
+
+  // Budget for induction, the adjacent-pair mask, and the comparisons and
+  // population counts used to update the individual byte classes.
+  InstructionCost Cost = Load + 2 * MaskCast + Popcount + Add + 7;
+  for (const ByteScanClass &Class : Classes)
+    if (!Class.Ranges.empty())
+      Cost += getByteScanRangeCost(Class.Ranges) + MaskCast + Popcount + Add;
+  return Cost <= ByteScanWidth + ByteScanWidth / 2;
+}
+
+// Padding may only add lanes that contribute to no materialized mask.
+static std::optional<unsigned>
+getByteScanPadding(const ByteScan &Scan, ArrayRef<ByteScanClass> Classes) {
+  APInt Used(256, 0);
+  Used.setBit(Scan.Trigger);
+  Used.setBit(Scan.Follower);
+  for (const ByteScanClass &Class : Classes)
+    if (!Class.Ranges.empty())
+      Used |= Class.Invert ? ~Class.Bytes : Class.Bytes;
+  if (Used.isAllOnes())
+    return std::nullopt;
+  return Used.countr_one();
+}
+
+static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
+                          DominatorTree &DT, ScalarEvolution &SE,
+                          ArrayRef<ByteScanClass> Classes,
+                          const VectorizeOptions &Opts,
+                          OptimizationRemarkEmitter &ORE) {
+  BasicBlock *Check = ScalarLoop.getLoopPreheader();
+  BasicBlock *ScalarHeader = ScalarLoop.getHeader();
+  Function *F = Check->getParent();
+  DebugLoc Loc = ScalarLoop.getStartLoc();
+  MDNode *OrigLoopID = ScalarLoop.getLoopID();
+
+  SE.forgetTopmostLoop(&ScalarLoop);
+  SE.forgetBlockAndLoopDispositions();
+  BasicBlock *ScalarPH =
+      SplitBlock(Check, Check->getTerminator(), &DT, &LI, nullptr,
+                 "byte.scan.scalar.ph");
+  auto NewBlock = [&](StringRef Name) {
+    return BasicBlock::Create(F->getContext(), Name, F, ScalarPH);
+  };
+  BasicBlock *VectorPH = NewBlock("byte.scan.vector.ph");
+  BasicBlock *Body = NewBlock("byte.scan.vector.body");
+  BasicBlock *Exit = NewBlock("byte.scan.vector.exit");
+  BasicBlock *Entry = VectorPH;
+  BasicBlock *Latch = Body;
+  SmallVector<BasicBlock *, 8> ParentBlocks{VectorPH, Exit};
+  SmallVector<BasicBlock *, 2> VectorBlocks{Body};
+
+  Instruction *OldBranch = Check->getTerminator();
+  IRBuilder<> B(OldBranch);
+  B.SetCurrentDebugLocation(Loc);
+  auto *Zero = B.getInt32(0);
+  auto *IndexZero = B.getInt64(0);
+  auto *VecTy = FixedVectorType::get(B.getInt8Ty(), ByteScanWidth);
+
+  std::optional<unsigned> Padding = getByteScanPadding(Scan, Classes);
+  Value *SeedIndex = IndexZero;
+  PHINode *SeedBytes = nullptr;
+  if (Padding) {
+    Entry = NewBlock("byte.scan.vector.entry");
+    BasicBlock *Partial = NewBlock("byte.scan.vector.partial");
+    BasicBlock *LoadFull = NewBlock("byte.scan.vector.load.full");
+    BasicBlock *LoadEight = NewBlock("byte.scan.vector.load.eight");
+    BasicBlock *LoadSixteen = NewBlock("byte.scan.vector.load.sixteen");
+    Latch = NewBlock("byte.scan.vector.latch");
+    ParentBlocks.append({Entry, Partial, LoadFull, LoadEight, LoadSixteen});
+    VectorBlocks.push_back(Latch);
+
+    B.SetInsertPoint(VectorPH);
+    SeedBytes = B.CreatePHI(VecTy, 3, "byte.scan.first.bytes");
+    auto *Seed = B.CreatePHI(B.getInt64Ty(), 3, "byte.scan.first.index");
+    SeedIndex = Seed;
+
+    B.SetInsertPoint(Entry);
+    B.CreateCondBr(B.CreateICmpUGT(Scan.Length, B.getInt64(ByteScanWidth)),
+                   LoadFull, Partial);
+    B.SetInsertPoint(Partial);
+    B.CreateCondBr(B.CreateICmpUGT(Scan.Length, B.getInt64(16)), LoadSixteen,
+                   LoadEight);
+    B.SetInsertPoint(LoadFull);
+    SeedBytes->addIncoming(B.CreateAlignedLoad(VecTy, Scan.Base, Align(1)),
+                           LoadFull);
+    Seed->addIncoming(IndexZero, LoadFull);
+    B.CreateBr(VectorPH);
+
+    // Put the actual bytes in the upper lanes so the last trigger is always
+    // bit 31. A biased initial index advances to the actual processed length
+    // on the first iteration. Only an in-bounds full entry takes the latch.
+    for (auto [Load, Width] :
+         {std::pair{LoadEight, 8u}, std::pair{LoadSixteen, 16u}}) {
+      B.SetInsertPoint(Load);
+      auto *Ty = FixedVectorType::get(B.getInt8Ty(), Width);
+      Value *Bytes = B.CreateAlignedLoad(Ty, Scan.Base, Align(1));
+      Constant *Fill =
+          ConstantVector::getSplat(ElementCount::getFixed(Width),
+                                   B.getInt8(*Padding));
+      SmallVector<int, ByteScanWidth> Shuffle(ByteScanWidth - Width, 0);
+      for (unsigned I = 0; I != Width; ++I)
+        Shuffle.push_back(Width + I);
+      SeedBytes->addIncoming(B.CreateShuffleVector(Fill, Bytes, Shuffle),
+                             Load);
+      Seed->addIncoming(B.getInt64(uint64_t(Width) - ByteScanWidth), Load);
+      B.CreateBr(VectorPH);
+    }
+  }
+
+  B.SetInsertPoint(OldBranch);
+  // Use the signed comparison to keep widened accesses on the nonnegative
+  // side of the pointer's signed index range.
+  Value *Vectorize = B.CreateICmpSGT(
+      Scan.Length, B.getInt64(Padding ? 8 : ByteScanWidth));
+  B.CreateCondBr(Vectorize, Entry, ScalarPH);
+  OldBranch->eraseFromParent();
+
+  B.SetInsertPoint(VectorPH);
+  B.CreateBr(Body);
+
+  B.SetInsertPoint(Body);
+  auto *Index = B.CreatePHI(B.getInt64Ty(), 2, "byte.scan.index");
+  Index->addIncoming(SeedIndex, VectorPH);
+  auto *Carry = B.CreatePHI(B.getInt32Ty(), 2, "byte.scan.carry");
+  Carry->addIncoming(Zero, VectorPH);
+  auto *Pairs = B.CreatePHI(B.getInt32Ty(), 2, "byte.scan.pairs");
+  Pairs->addIncoming(Zero, VectorPH);
+  SmallVector<PHINode *, 8> Counts(Classes.size());
+  for (auto [I, Class] : enumerate(Classes)) {
+    if (Class.Ranges.empty())
+      continue;
+    Counts[I] = B.CreatePHI(B.getInt32Ty(), 2, "byte.scan.count");
+    Counts[I]->addIncoming(Zero, VectorPH);
+  }
+
+  PHINode *BytePhi = nullptr;
+  Value *Loaded;
+  if (SeedBytes) {
+    BytePhi = B.CreatePHI(VecTy, 2, "byte.scan.loaded");
+    BytePhi->addIncoming(SeedBytes, VectorPH);
+    Loaded = BytePhi;
+  } else {
+    Value *Address = B.CreateGEP(B.getInt8Ty(), Scan.Base, Index);
+    Loaded = B.CreateAlignedLoad(VecTy, Address, Align(1));
+  }
+  Value *Bytes = B.CreateFreeze(Loaded, "byte.scan.bytes");
+  auto Splat = [&](unsigned C) {
+    return ConstantVector::getSplat(ElementCount::getFixed(ByteScanWidth),
+                                    B.getInt8(C));
+  };
+  DenseMap<std::pair<unsigned, unsigned>, Value *> Masks;
+  auto GetRangeMask = [&](const ByteScanRange &Range) -> Value * {
+    Value *&Mask = Masks[{Range.Begin, Range.End}];
+    if (Mask)
+      return Mask;
+    if (Range.End == Range.Begin + 1)
+      Mask = B.CreateICmpEQ(Bytes, Splat(Range.Begin));
+    else if (Range.Begin == 0)
+      Mask = B.CreateICmpULT(Bytes, Splat(Range.End));
+    else if (Range.End == 256)
+      Mask = B.CreateICmpUGE(Bytes, Splat(Range.Begin));
+    else
+      Mask = B.CreateICmpULT(B.CreateAdd(Bytes, Splat(-Range.Begin)),
+                             Splat(Range.End - Range.Begin));
+    return Mask;
+  };
+  DenseMap<Value *, Value *> ScalarMasks;
+  auto GetMaskBits = [&](Value *Mask) {
+    Value *&Bits = ScalarMasks[Mask];
+    if (!Bits)
+      Bits = B.CreateBitCast(Mask, B.getInt32Ty());
+    return Bits;
+  };
+  auto CountBits = [&](Value *Bits) {
+    return B.CreateUnaryIntrinsic(Intrinsic::ctpop, Bits);
+  };
+
+  Value *Triggers = GetMaskBits(GetRangeMask({Scan.Trigger, Scan.Trigger + 1}));
+  Value *Followers =
+      GetMaskBits(GetRangeMask({Scan.Follower, Scan.Follower + 1}));
+  Value *NextCarry = B.CreateLShr(Triggers, ByteScanWidth - 1, "byte.scan.last");
+  // A trigger cannot be a follower, so matching pairs are disjoint. Shift
+  // the trigger mask by one to count each pair in its follower's block.
+  Value *PairMask =
+      B.CreateAnd(B.CreateOr(B.CreateShl(Triggers, 1), Carry), Followers);
+  Value *NextPairs = B.CreateAdd(Pairs, CountBits(PairMask));
+  Carry->addIncoming(NextCarry, Latch);
+  Pairs->addIncoming(NextPairs, Latch);
+
+  SmallVector<Value *, 8> PartialCounts(Classes.size());
+  for (auto [I, Class] : enumerate(Classes)) {
+    if (!Counts[I])
+      continue;
+    Value *Mask = nullptr;
+    for (const ByteScanRange &Range : Class.Ranges) {
+      Value *Part = GetRangeMask(Range);
+      Mask = Mask ? B.CreateOr(Mask, Part) : Part;
+    }
+    PartialCounts[I] = B.CreateAdd(Counts[I], CountBits(GetMaskBits(Mask)));
+    Counts[I]->addIncoming(PartialCounts[I], Latch);
+  }
+  Value *NextIndex = B.CreateAdd(Index, B.getInt64(ByteScanWidth));
+  Index->addIncoming(NextIndex, Latch);
+  Value *AfterNextBlock = B.CreateAdd(NextIndex, B.getInt64(ByteScanWidth));
+  B.CreateCondBr(B.CreateICmpULT(AfterNextBlock, Scan.Length), Latch, Exit);
+  if (BytePhi) {
+    B.SetInsertPoint(Latch);
+    Value *Address = B.CreateGEP(B.getInt8Ty(), Scan.Base, NextIndex);
+    BytePhi->addIncoming(B.CreateAlignedLoad(VecTy, Address, Align(1)), Latch);
+    B.CreateBr(Body);
+  }
+
+  // Always leave a scalar iteration, and replay the last vector byte if
+  // it was a trigger. The scalar loop decides whether to consume its follower.
+  B.SetInsertPoint(Exit);
+  auto Close = [&](Value *V) -> Value * {
+    auto *LCSSA = B.CreatePHI(V->getType(), 1, V->getName() + ".lcssa");
+    LCSSA->addIncoming(V, Body);
+    return LCSSA;
+  };
+  Value *FinalCarry = Close(NextCarry);
+  Value *FinalPairs = Close(NextPairs);
+  SmallVector<Value *, 8> Totals;
+  for (Value *Partial : PartialCounts)
+    Totals.push_back(Partial ? Close(Partial) : Zero);
+  Value *FinalIndex = Close(NextIndex);
+  Value *ResumeIndex =
+      B.CreateSub(FinalIndex, B.CreateZExt(FinalCarry, B.getInt64Ty()));
+  Value *VectorBytes = B.CreateTrunc(FinalIndex, B.getInt32Ty());
+  for (auto [I, Class] : enumerate(Classes)) {
+    for (unsigned Part : Class.Sum)
+      Totals[I] = B.CreateAdd(Totals[I], Totals[Part]);
+    if (Class.Invert)
+      Totals[I] = B.CreateSub(VectorBytes, Totals[I]);
+  }
+
+  SmallVector<Value *, 16> AdjustedCounts(2 * Classes.size());
+  SmallVector<Value *, 12> ResumeCounts;
+  for (const ByteScanCounter &Counter : Scan.Counters) {
+    auto Class = llvm::find_if(Classes, [&](const ByteScanClass &C) {
+      return C.Bytes == Counter.Singles;
+    });
+    unsigned I = Class - Classes.begin();
+    Value *&Total = AdjustedCounts[2 * I + Counter.Pair];
+    if (!Total) {
+      // Replace each pair's two single-byte contributions with its pair
+      // contribution, then remove the last trigger if the scalar loop
+      // will process it again.
+      Total = Totals[I];
+      bool CountsTrigger = Counter.Singles[Scan.Trigger];
+      int Correction =
+          int(Counter.Pair) - int(CountsTrigger) -
+          int(Counter.Singles[Scan.Follower]);
+      if (Correction > 0)
+        Total = B.CreateAdd(Total, FinalPairs);
+      else if (Correction < 0)
+        Total = B.CreateSub(Total, Correction == -2
+                                       ? B.CreateShl(FinalPairs, 1)
+                                       : FinalPairs);
+      if (CountsTrigger)
+        Total = B.CreateSub(Total, FinalCarry);
+    }
+    ResumeCounts.push_back(Total);
+  }
+  B.CreateBr(ScalarPH);
+
+  B.SetInsertPoint(&ScalarPH->front());
+  auto Resume = [&](PHINode *Phi, Value *Total) {
+    auto *Merge = B.CreatePHI(Phi->getType(), 2, "byte.scan.resume");
+    Merge->addIncoming(Phi->getIncomingValueForBlock(ScalarPH), Check);
+    Merge->addIncoming(Total, Exit);
+    Phi->setIncomingValueForBlock(ScalarPH, Merge);
+  };
+  Resume(Scan.Index, ResumeIndex);
+  for (auto [Counter, Total] : zip_equal(Scan.Counters, ResumeCounts))
+    Resume(Counter.Phi, Total);
+
+  auto *VectorLoop = LI.AllocateLoop();
+  if (Loop *Parent = ScalarLoop.getParentLoop()) {
+    Parent->addChildLoop(VectorLoop);
+    for (BasicBlock *BB : ParentBlocks)
+      Parent->addBasicBlockToLoop(BB, LI);
+  } else {
+    LI.addTopLevelLoop(VectorLoop);
+  }
+  for (BasicBlock *BB : VectorBlocks)
+    VectorLoop->addBasicBlockToLoop(BB, LI);
+  SmallVector<DominatorTree::UpdateType, 16> Updates = {
+      {DominatorTree::Insert, Check, Entry}};
+  for (BasicBlock *BB : concat<BasicBlock *>(ParentBlocks, VectorBlocks))
+    for (BasicBlock *Succ : successors(BB))
+      Updates.push_back({DominatorTree::Insert, BB, Succ});
+  DT.applyUpdates(Updates);
+
+  for (auto [NewLoop, Followup] :
+       {std::pair{VectorLoop, "llvm.loop.vectorize.followup_vectorized"},
+        std::pair{&ScalarLoop, "llvm.loop.vectorize.followup_epilogue"}}) {
+    if (auto FollowupID = makeFollowupLoopID(
+            OrigLoopID, {"llvm.loop.vectorize.followup_all", Followup})) {
+      NewLoop->setLoopID(*FollowupID);
+    } else {
+      if (OrigLoopID)
+        NewLoop->setLoopID(OrigLoopID);
+      LoopVectorizeHints(Opts, NewLoop, false, ORE).setAlreadyVectorized();
+      if (NewLoop == &ScalarLoop)
+        addStringMetadataToLoop(
+            NewLoop, StringRef("llvm.loop.unroll.runtime.disable"));
+    }
+  }
+
+  ORE.emit([&] {
+    return OptimizationRemark(LV_NAME, "VectorizedByteScan", Loc, ScalarHeader)
+           << "vectorized adjacent-pair byte scan (vectorization width: "
+           << ore::NV("VectorizationFactor", ByteScanWidth) << ")";
+  });
+}
+
+} // namespace
+
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -9192,6 +9992,25 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       PSI && PSI->hasProfileSummary() ? &GetBFI() : nullptr,
       PGSOQueryType::IRPass,
       Hints.getForce() != LoopVectorizeHints::FK_Enabled);
+
+  if (isa<SwitchInst>(L->getHeader()->getTerminator()) && L->isInnermost() &&
+      Opts.vectorize_loops && !OptForSize && !F->hasOptSize() &&
+      F->getDataLayout().isLittleEndian() && !Hints.getWidth().isNonZero() &&
+      !Hints.isScalableVectorizationAlwaysPreferred() &&
+      Hints.getInterleave() <= 1 &&
+      !findOptionMDForLoop(L, "llvm.loop.interleave.count") &&
+      !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
+      TTI->isTypeLegal(FixedVectorType::get(Type::getInt8Ty(F->getContext()),
+                                            ByteScanWidth))) {
+    if (auto Scan = matchByteScan(*L, *DT)) {
+      auto Classes = planByteScanClasses(*Scan);
+      if (canLowerByteScan(F->getContext(), *TTI, Classes)) {
+        lowerByteScan(*Scan, *L, *LI, *DT, *SE, Classes, Opts, *ORE);
+        ++LoopsVectorized;
+        return true;
+      }
+    }
+  }
 
   // Check if it is legal to vectorize the loop.
   LoopVectorizationRequirements Requirements;
