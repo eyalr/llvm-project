@@ -5498,6 +5498,10 @@ LoopVectorizationPlanner::~LoopVectorizationPlanner() = default;
 void LoopVectorizationPlanner::clearCostModel() { CM.reset(); }
 
 namespace {
+static cl::opt<bool> EnablePaddedByteScans(
+    "enable-padded-byte-scans", cl::Hidden, cl::init(true),
+    cl::desc("Vectorize short byte scans when the rounded extent is readable"));
+
 /// The scalar header computes the first-byte result even when the scan is
 /// long enough to use SIMD. On success we enter the vector loop at its
 /// original starting point, preserving the minimum vector trip count.
@@ -5626,6 +5630,232 @@ void FirstByteCheck::insertOnVectorPath(Loop &L, BasicBlock &VectorPH,
   DT.insertEdge(CheckBB, Exit);
 }
 
+// Prove that a consecutive byte load whose scan starts at the base pointer can
+// read a complete final vector. The ordinary early-exit legality proof only
+// covers the bytes within the original trip count.
+static bool canReadRoundedByteScan(LoadInst &Load, VPValue *TripCount, Loop &L,
+                                   ElementCount VF,
+                                   PredicatedScalarEvolution &PSE,
+                                   DominatorTree &DT, AssumptionCache *AC) {
+  ScalarEvolution &SE = *PSE.getSE();
+  auto *CtxI = L.getLoopPreheader()->getTerminator();
+  const DataLayout &DL = Load.getDataLayout();
+
+  auto *Access = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(Load.getPointerOperand()));
+  if (!Access || Access->getLoop() != &L || !Access->isAffine() ||
+      !Access->getStepRecurrence(SE)->isOne())
+    return false;
+  auto *Start = dyn_cast<SCEVUnknown>(Access->getStart());
+  if (!Start || DL.isNonIntegralPointerType(Start->getType()))
+    return false;
+  Value *Base = Start->getValue();
+  if (!DT.dominates(Base, CtxI) ||
+      !isGuaranteedNotToBeUndefOrPoison(Base, AC, CtxI, &DT))
+    return false;
+
+  // An affine final address alone does not prove that the intermediate
+  // offsets in a more complex GEP are in bounds for the padded lanes.
+  namespace IR = llvm::PatternMatch;
+  auto *Preheader = L.getLoopPreheader();
+  auto *Latch = L.getLoopLatch();
+  Value *Ptr = Load.getPointerOperand();
+  unsigned IndexBits = DL.getIndexTypeSizeInBits(Base->getType());
+  unsigned IVBits = IndexBits;
+  if (auto *Phi = dyn_cast<PHINode>(Ptr)) {
+    if (Phi->getParent() != L.getHeader() ||
+        Phi->getIncomingValueForBlock(Preheader) != Base)
+      return false;
+    auto *Inc =
+        dyn_cast<GetElementPtrInst>(Phi->getIncomingValueForBlock(Latch));
+    if (!Inc || Inc->getPointerOperand() != Phi || Inc->getNumIndices() != 1 ||
+        !Inc->getSourceElementType()->isIntegerTy(8) ||
+        !IR::match(Inc->getOperand(1), IR::m_One()))
+      return false;
+  } else {
+    auto *GEP = dyn_cast<GetElementPtrInst>(Ptr);
+    if (!GEP || GEP->getPointerOperand() != Base || GEP->getNumIndices() != 1 ||
+        !GEP->getSourceElementType()->isIntegerTy(8))
+      return false;
+    auto *Index = dyn_cast<PHINode>(GEP->getOperand(1));
+    if (!Index || Index->getParent() != L.getHeader() ||
+        !IR::match(Index->getIncomingValueForBlock(Preheader), IR::m_ZeroInt()) ||
+        !IR::match(Index->getIncomingValueForBlock(Latch),
+                   IR::m_c_Add(IR::m_Specific(Index), IR::m_One())))
+      return false;
+    IVBits = Index->getType()->getIntegerBitWidth();
+  }
+
+  const SCEV *Count = vputils::getSCEVExprForVPValue(TripCount, PSE);
+  if (isa<SCEVCouldNotCompute>(Count))
+    return false;
+  const SCEV *CountSource = Count;
+  if (const auto *Ext = dyn_cast<SCEVZeroExtendExpr>(CountSource))
+    CountSource = Ext->getOperand();
+  const auto *Unknown = dyn_cast<SCEVUnknown>(CountSource);
+  if (!Unknown || !Unknown->getType()->isIntegerTy() ||
+      !DT.dominates(Unknown->getValue(), CtxI) ||
+      !isGuaranteedNotToBeUndefOrPoison(Unknown->getValue(), AC, CtxI, &DT))
+    return false;
+
+  const SCEV *GuardedCount = SE.applyLoopGuards(Count, &L);
+  if (SE.getUnsignedRangeMin(GuardedCount).isZero() &&
+      !SE.isLoopEntryGuardedByCond(&L, ICmpInst::ICMP_NE, Count,
+                                  SE.getZero(Count->getType())))
+    return false;
+  APInt MaxCount = SE.getUnsignedRangeMax(GuardedCount);
+  APInt Mask(MaxCount.getBitWidth(), VF.getFixedValue() - 1);
+  bool Overflow = false;
+  APInt MaxRoundedCount = MaxCount.uadd_ov(Mask, Overflow) & ~Mask;
+  return !Overflow && !MaxRoundedCount.isZero() &&
+         MaxRoundedCount.getActiveBits() < std::min(IndexBits, IVBits) &&
+         isDereferenceableAndAlignedPointer(
+             Base, Align(1), MaxRoundedCount.zextOrTrunc(IndexBits),
+             SimplifyQuery(DL, &DT, AC, CtxI));
+}
+
+static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+                           PredicatedScalarEvolution &PSE, DominatorTree &DT,
+                           AssumptionCache *AC) {
+  using namespace VPlanPatternMatch;
+  if (!llvm::isPowerOf2_32(VF.getFixedValue()))
+    return false;
+
+  auto *Region = Plan.getVectorLoopRegion();
+  auto *Middle = Plan.getMiddleBlock();
+  auto *Latch = Region->getExitingBasicBlock();
+  auto *Entry = Plan.getEntry();
+  auto *EntryCheck = dyn_cast_or_null<VPInstruction>(Entry->getTerminator());
+  auto *MiddleCheck = dyn_cast_or_null<VPInstruction>(Middle->getTerminator());
+  VPValue *AnyHit;
+  if (!EntryCheck || !match(EntryCheck, m_BranchOnCond()) ||
+      Entry->getNumSuccessors() != 2 ||
+      Entry->getSuccessors()[0] != Plan.getScalarPreheader() ||
+      !MiddleCheck || !match(MiddleCheck, m_BranchOnCond()) ||
+      Region->getNumSuccessors() != 2 || Middle->getNumSuccessors() != 2 ||
+      Middle->getSuccessors()[1] != Plan.getScalarPreheader() ||
+      !match(Latch->getTerminator(),
+             m_BranchOnTwoConds(m_VPValue(AnyHit), m_VPValue())))
+    return false;
+  VPValue *HitMask;
+  if (!match(AnyHit, m_VPInstruction<VPInstruction::AnyOf>(m_VPValue(HitMask))))
+    return false;
+
+  auto *Early = dyn_cast<VPBasicBlock>(Region->getSuccessors()[0]);
+  auto *Normal = dyn_cast<VPIRBasicBlock>(Middle->getSuccessors()[0]);
+  if (Region->getSuccessors()[1] != Middle || !Early ||
+      Early->getNumSuccessors() != 1 || !Normal ||
+      Normal->getIRBasicBlock() != LI.getUniqueLatchExitBlock(L))
+    return false;
+
+  auto *Exit = dyn_cast<VPIRBasicBlock>(Early->getSingleSuccessor());
+  auto *Header = L.getHeader();
+  auto *HeaderBranch = dyn_cast<CondBrInst>(Header->getTerminator());
+  if (!Exit || !HeaderBranch || L.contains(Exit->getIRBasicBlock()) ||
+      (Exit->getIRBasicBlock() != HeaderBranch->getSuccessor(0) &&
+       Exit->getIRBasicBlock() != HeaderBranch->getSuccessor(1)))
+    return false;
+  ScalarEvolution &SE = *PSE.getSE();
+  for (PHINode &PN : Exit->getIRBasicBlock()->phis()) {
+    if (PN.getBasicBlockIndex(Header) < 0)
+      return false;
+    Value *V = PN.getIncomingValueForBlock(Header);
+    if (isa<ConstantInt>(V))
+      continue;
+    if (!V || !V->getType()->isIntegerTy())
+      return false;
+    auto *IV = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(V));
+    if (!IV || IV->getLoop() != &L || !IV->isAffine() ||
+        !IV->getStart()->isZero() || !IV->getStepRecurrence(SE)->isOne())
+      return false;
+  }
+  for (VPIRPhi &Phi : map_range(Normal->phis(), CastTo<VPIRPhi>)) {
+    auto *V = dyn_cast<VPIRValue>(Phi.getIncomingValueForBlock(Middle));
+    if (!V || !isa<ConstantInt>(V->getValue()))
+      return false;
+  }
+
+  // The latch may only test the loop bound and update header inductions.
+  for (Instruction &I : *L.getLoopLatch()) {
+    if (isa<DbgInfoIntrinsic, ICmpInst, CondBrInst>(I))
+      continue;
+    if ((!isa<GetElementPtrInst>(I) && I.getOpcode() != Instruction::Add &&
+         I.getOpcode() != Instruction::Sub) ||
+        llvm::none_of(Header->phis(), [&](PHINode &Phi) {
+          return Phi.getIncomingValueForBlock(L.getLoopLatch()) == &I;
+        }))
+      return false;
+  }
+
+  VPWidenLoadRecipe *WideLoad = nullptr;
+  for (VPBlockBase *Block : vp_depth_first_shallow(Region->getEntry())) {
+    auto *BB = dyn_cast<VPBasicBlock>(Block);
+    if (!BB)
+      return false;
+    for (VPRecipeBase &R : *BB) {
+      if (!R.mayReadOrWriteMemory())
+        continue;
+      if (WideLoad)
+        return false;
+      WideLoad = dyn_cast<VPWidenLoadRecipe>(&R);
+      if (!WideLoad || WideLoad->isMasked() || !WideLoad->isConsecutive())
+        return false;
+    }
+  }
+  if (!WideLoad)
+    return false;
+  auto &Input = cast<LoadInst>(WideLoad->getIngredient());
+  if (!Input.getType()->isIntegerTy(8) || !Input.isSimple() ||
+      mustSuppressSpeculation(Input) || Input.getAlign() != Align(1) ||
+      Input.getParent() != L.getHeader())
+    return false;
+  SmallVector<std::pair<unsigned, MDNode *>, 4> Metadata;
+  Input.getAllMetadataOtherThanDebugLoc(Metadata);
+  if (llvm::any_of(Metadata, [](const auto &Entry) {
+        return Entry.first != LLVMContext::MD_tbaa;
+      }))
+    return false;
+  for (Instruction &I : *L.getHeader())
+    if (!isa<GetElementPtrInst>(I) && I.hasPoisonGeneratingFlags())
+      return false;
+
+  VPValue *TC = Plan.getTripCount();
+  if (!canReadRoundedByteScan(Input, TC, L, VF, PSE, DT, AC))
+    return false;
+
+  // A single byte needs only the scalar classification. Reuse the entry
+  // comparison for that case and vectorize the other positive trip counts.
+  VPBuilder EntryBuilder(EntryCheck);
+  EntryCheck->setOperand(
+      0, EntryBuilder.createICmp(CmpInst::ICMP_ULE, TC,
+                                 Plan.getConstantInt(TC->getScalarType(), 1)));
+
+  // Padding has no source-level alias tags. The no-hit edge uses the same
+  // constants as exhaustion of the original scalar trip count.
+  static_cast<VPIRMetadata &>(*WideLoad) = VPIRMetadata();
+  MiddleCheck->setOperand(0, Plan.getTrue());
+  auto *Padding = Plan.createVPBasicBlock("vector.padding.exit");
+  for (VPIRPhi &Phi : map_range(Normal->phis(), CastTo<VPIRPhi>))
+    Phi.addIncoming(Phi.getIncomingValueForBlock(Middle));
+  VPBlockUtils::connectBlocks(Early, Padding);
+  VPBlockUtils::connectBlocks(Padding, Normal);
+
+  VPValue *Lane = nullptr;
+  for (VPRecipeBase &R : *Early)
+    if (match(&R, m_FirstActiveLane(m_Specific(HitMask)))) {
+      Lane = R.getVPSingleValue();
+      break;
+    }
+  VPBuilder ExitBuilder(Early);
+  if (!Lane)
+    Lane = ExitBuilder.createFirstActiveLane({HitMask}, DebugLoc::getUnknown());
+  Lane = ExitBuilder.createScalarZExtOrTrunc(Lane, TC->getScalarType(),
+                                             DebugLoc::getUnknown());
+  VPValue *Index = ExitBuilder.createAdd(Region->getCanonicalIV(), Lane);
+  VPValue *HitInRange = ExitBuilder.createICmp(CmpInst::ICMP_ULT, Index, TC);
+  ExitBuilder.createNaryOp(VPInstruction::BranchOnCond, HitInRange);
+  return true;
+}
+
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     ElementCount BestVF, unsigned BestUF, VPlan &BestVPlan,
     bool HasRuntimeChecks, EpilogueVectorizationKind EpilogueVecKind,
@@ -5639,6 +5869,19 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
 
   // Compute before unrolling, as getEffectiveVF needs the symbolic UF.
   ElementCount EffectiveVF = BestVPlan.getEffectiveVF(BestVF);
+
+  // Capture the original induction starts before the scalar preheader is
+  // changed to carry resume values.
+  std::optional<FirstByteCheck> FirstCheck;
+  if (EpilogueVecKind == EpilogueVectorizationKind::None && !HasRuntimeChecks &&
+      !BestVPlan.hasTailFolded() && !Config.OptForSize && BestVF.isFixed() &&
+      BestVF.isVector() && BestUF == 1 && hasDeferredByteTableLoads() &&
+      BestVPlan.getScalarPreheader())
+    FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
+  bool Padded = EnablePaddedByteScans && FirstCheck &&
+                DeferredByteTableLoads.size() == 1 && EffectiveVF == BestVF &&
+                RUN_VPLAN_PASS(tryPadByteScan, BestVPlan, *OrigLoop, *LI, BestVF,
+                               PSE, *DT, Legal->getAssumptionCache());
 
   RUN_VPLAN_PASS(VPlanTransforms::replaceWideCanonicalIVWithWideIV, BestVPlan,
                  *PSE.getSE(), TTI, Config.CostKind, BestVF, BestUF);
@@ -5673,8 +5916,9 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   // Retrieving VectorPH now when it's easier while VPlan still has Regions.
   VPBasicBlock *VectorPH = cast<VPBasicBlock>(BestVPlan.getVectorPreheader());
 
-  RUN_VPLAN_PASS(VPlanTransforms::materializeConstantVectorTripCount, BestVPlan,
-                 BestVF, BestUF, PSE);
+  if (!Padded)
+    RUN_VPLAN_PASS(VPlanTransforms::materializeConstantVectorTripCount,
+                   BestVPlan, BestVF, BestUF, PSE);
   RUN_VPLAN_PASS(VPlanTransforms::optimizeForVFAndUF, BestVPlan, BestVF, BestUF,
                  PSE);
   RUN_VPLAN_PASS(VPlanTransforms::combineRecipes, BestVPlan);
@@ -5707,9 +5951,19 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
 
   assert((LI->getUniqueLatchExitBlock(*OrigLoop) || RequiresScalarEpilogue) &&
          "loops not exiting via the latch without required epilogue?");
-  RUN_VPLAN_PASS(VPlanTransforms::materializeVectorTripCount, BestVPlan,
-                 VectorPH, HasTailFolded, RequiresScalarEpilogue,
-                 &BestVPlan.getVFxUF(), MaxRuntimeStep);
+  if (Padded) {
+    VPValue *TC = BestVPlan.getTripCount();
+    Type *Ty = TC->getScalarType();
+    APInt Mask(Ty->getIntegerBitWidth(), BestVF.getFixedValue() - 1);
+    VPBuilder Round(VectorPH->getFirstNonPhi());
+    VPValue *Sum = Round.createAdd(TC, BestVPlan.getConstantInt(Mask));
+    VPValue *Rounded = Round.createAnd(Sum, BestVPlan.getConstantInt(~Mask));
+    BestVPlan.getVectorTripCount().replaceAllUsesWith(Rounded);
+  } else {
+    RUN_VPLAN_PASS(VPlanTransforms::materializeVectorTripCount, BestVPlan,
+                   VectorPH, HasTailFolded, RequiresScalarEpilogue,
+                   &BestVPlan.getVFxUF(), MaxRuntimeStep);
+  }
   RUN_VPLAN_PASS(VPlanTransforms::materializeFactors, BestVPlan, VectorPH,
                  BestVF);
   // Limit expansions to VPInstruction to when not vectorizing the epilogue.
@@ -5807,18 +6061,10 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   std::optional<unsigned> OrigAverageTripCount =
       getLoopEstimatedTripCount(OrigLoop, &OrigLoopInvocationWeight);
 
-  // A deferred byte lookup is widened only when the profiled exit usually
-  // continues. A cheap scalar check handles the immediate exit even when
-  // that profile is stale and leaves the original scalar short path intact.
-  // Retaining the scalar loop preserves its exit edge, but its preheader
-  // inputs will become resume values, so capture the original starts now.
-  std::optional<FirstByteCheck> FirstCheck;
-  if (EpilogueVecKind == EpilogueVectorizationKind::None && !HasRuntimeChecks &&
-      !HasTailFolded && !Config.OptForSize && BestVF.isFixed() &&
-      BestVF.isVector() && BestUF == 1 && hasDeferredByteTableLoads() &&
-      BestVPlan.getScalarPreheader())
-    FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
-
+  // Constant branch folding can remove the scalar loop. The scalar precheck
+  // uses its original instructions and exit edges.
+  if (!BestVPlan.getScalarPreheader())
+    FirstCheck.reset();
   BestVPlan.execute(&State);
 
   if (FirstCheck) {
