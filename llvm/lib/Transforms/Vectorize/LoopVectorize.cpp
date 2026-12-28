@@ -88,6 +88,7 @@
 #include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/CycleAnalysis.h"
 #include "llvm/Analysis/DemandedBits.h"
+#include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/LoopAccessAnalysis.h"
@@ -5765,18 +5766,28 @@ static bool hasRemainderUnrollDirective(const Loop &L,
   });
 }
 
-/// Replace the unconditional VF4 byte count with a sign test on widened bytes.
-/// Perform the fusion after plan emission so the temporary vector width does
-/// not change the plan's VF, its memory accesses, or the reduction recurrence.
-static void lowerFourByteCount(BasicBlock &Header,
-                               const TargetTransformInfo &TTI,
-                               TTI::TargetCostKind CostKind,
-                               ScalarEvolution &SE) {
+static Value *getByteCountMask(IRBuilder<> &B, Value *Bytes,
+                               Constant *Biases) {
+  Type *WideBytes = Bytes->getType();
+  // The unsigned index shift bounds every lane to 0–15.
+  Value *Hi = B.CreateLShr(Bytes, 4, "class.hi");
+  Value *Bias = B.CreateIntrinsic(Intrinsic::vector_shuffle,
+                                  {WideBytes, WideBytes}, {Biases, Hi});
+  Value *Shifted = B.CreateAdd(Bytes, Bias);
+  return B.CreateBitCast(B.CreateIsNeg(Shifted), B.getInt16Ty());
+}
+
+/// Replace the unconditional byte count with a sign test on shuffled biases.
+/// Perform the fusion after plan emission to preserve the plan's VF, memory
+/// accesses, and reduction recurrence.
+static void lowerByteCountWithShuffle(BasicBlock &Header, unsigned NumBytes,
+                                      const TargetTransformInfo &TTI,
+                                      TTI::TargetCostKind CostKind,
+                                      ScalarEvolution &SE) {
   using namespace PatternMatch;
   auto *I8 = Type::getInt8Ty(Header.getContext());
-  auto *I16 = Type::getInt16Ty(Header.getContext());
   auto *I64 = Type::getInt64Ty(Header.getContext());
-  auto *Bytes = FixedVectorType::get(I8, 4);
+  auto *Bytes = FixedVectorType::get(I8, NumBytes);
   auto *WideBytes = FixedVectorType::get(I8, 16);
   if (!TTI.isTypeLegal(WideBytes) ||
       !hasCheapByteCountPopcount(TTI, I64, CostKind))
@@ -5786,7 +5797,8 @@ static void lowerFourByteCount(BasicBlock &Header,
   for (Instruction &I : Header)
     if (auto *II = dyn_cast<IntrinsicInst>(&I);
         II && II->getIntrinsicID() == Intrinsic::vector_reduce_add &&
-        II->getArgOperand(0)->getType() == FixedVectorType::get(I64, 4)) {
+        II->getArgOperand(0)->getType() ==
+            FixedVectorType::get(I64, NumBytes)) {
       if (Reduce)
         return;
       Reduce = II;
@@ -5795,7 +5807,7 @@ static void lowerFourByteCount(BasicBlock &Header,
   if (!Reduce || !Reduce->hasOneUse() ||
       !match(Reduce->getArgOperand(0), m_OneUse(m_ZExt(m_Value(Predicate)))) ||
       Predicate->getType() !=
-          FixedVectorType::get(Type::getInt1Ty(Header.getContext()), 4))
+          FixedVectorType::get(Type::getInt1Ty(Header.getContext()), NumBytes))
     return;
   auto *Update = cast<Instruction>(*Reduce->user_begin());
   PHINode *Total;
@@ -5880,7 +5892,7 @@ static void lowerFourByteCount(BasicBlock &Header,
       llvm_unreachable("unexpected byte classifier operation");
     }
   };
-  if (!Evaluate(Evaluate, Predicate, 0).isZero())
+  if (Bytes != WideBytes && !Evaluate(Evaluate, Predicate, 0).isZero())
     return;
   SmallVector<uint8_t, 16> Biases;
   for (unsigned Base = 0; Base != 256; Base += 16) {
@@ -5901,31 +5913,29 @@ static void lowerFourByteCount(BasicBlock &Header,
   }
 
   IRBuilder<> B(Reduce);
-  SmallVector<int, 16> PadMask{0, 1, 2, 3};
-  PadMask.resize(16, 4);
-  Value *Wide = B.CreateShuffleVector(Frozen, Constant::getNullValue(Bytes),
-                                      PadMask, "class.bytes");
-  // The unsigned index shift bounds every lane to 0–15. Padded zero lanes
-  // remain false because membership expressly excludes byte zero.
-  Value *Hi = B.CreateLShr(Wide, 4, "class.hi");
-  Value *Bias = B.CreateIntrinsic(
-      Intrinsic::vector_shuffle, {WideBytes, WideBytes},
-      {ConstantDataVector::get(Header.getContext(), Biases), Hi});
-  Value *Shifted = B.CreateAdd(Wide, Bias);
-  Value *Active = B.CreateIsNeg(Shifted);
-  Value *Mask = B.CreateBitCast(Active, I16);
+  auto Previous = Reduce->getPrevNode()->getIterator();
+  Value *Wide = Frozen;
+  if (Bytes != WideBytes) {
+    // Padded lanes stay false because the predicate excludes byte zero.
+    SmallVector<int, 16> PadMask{0, 1, 2, 3};
+    PadMask.resize(16, 4);
+    Wide = B.CreateShuffleVector(Frozen, Constant::getNullValue(Bytes),
+                                 PadMask, "class.bytes");
+  }
+  Value *Mask = getByteCountMask(
+      B, Wide, ConstantDataVector::get(Header.getContext(), Biases));
   Value *Count = B.CreateUnaryIntrinsic(Intrinsic::ctpop, Mask);
   auto *Replacement = cast<Instruction>(B.CreateZExt(Count, I64));
 
   // Price these instructions with their real constant operands. The scalar
-  // addition and byte load are common. Also charge for the bias constant's
-  // materialization, which is outside the loop but matters in a cleanup.
+  // addition and byte load are common. Also charge for materializing the
+  // bias table, which can be shared by the main loop and the epilogue.
   InstructionCost NewCost =
       TTI.getMemoryOpCost(Instruction::Load, WideBytes, Align(16), 0, CostKind);
-  for (auto It = cast<Instruction>(Wide)->getIterator();
-       It != Reduce->getIterator(); ++It)
+  auto FirstNew = std::next(Previous);
+  for (auto It = FirstNew; It != Reduce->getIterator(); ++It)
     NewCost += TTI.getInstructionCost(&*It, CostKind);
-  LLVM_DEBUG(dbgs() << "VF4 byte count: bias cost " << NewCost
+  LLVM_DEBUG(dbgs() << "VF" << NumBytes << " byte count: bias cost " << NewCost
                     << ", range cost " << OldCost << '\n');
   if (!NewCost.isValid() || NewCost >= OldCost) {
     RecursivelyDeleteTriviallyDeadInstructions(Replacement);
@@ -5952,7 +5962,14 @@ struct TinyByteCount {
   get(Loop &L, const LoopVectorizationLegality &Legal);
 
   void redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT,
-                      ScalarEvolution &SE);
+                      ScalarEvolution &SE, LoopInfo &LI,
+                      const TargetTransformInfo &TTI,
+                      TTI::TargetCostKind CostKind);
+
+  bool replaceVectorRemainder(Loop &ScalarTail, BasicBlock &Entry,
+                              DominatorTree &DT, ScalarEvolution &SE,
+                              LoopInfo &LI, const TargetTransformInfo &TTI,
+                              TTI::TargetCostKind CostKind);
 
   void enableBoundedRemainderUnroll(Loop &L, ScalarEvolution &SE);
 };
@@ -6032,7 +6049,9 @@ TinyByteCount::get(Loop &L, const LoopVectorizationLegality &Legal) {
 }
 
 void TinyByteCount::redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT,
-                                  ScalarEvolution &SE) {
+                                  ScalarEvolution &SE, LoopInfo &LI,
+                                  const TargetTransformInfo &TTI,
+                                  TTI::TargetCostKind CostKind) {
   using namespace PatternMatch;
   BasicBlock *ScalarPH = L.getLoopPreheader();
   auto *Bypass = dyn_cast<CondBrInst>(Entry.getTerminator());
@@ -6123,11 +6142,290 @@ void TinyByteCount::redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT
   ZeroGuard->setCondition(Minimum);
   ZeroGuard->setSuccessor(0, TinyEntry);
   ScalarPH->removePredecessor(&Entry, /*KeepOneInputPHIs=*/true);
-  IRBuilder<>(Bypass).CreateBr(Bypass->getSuccessor(1));
+  BasicBlock *VectorEntry = Bypass->getSuccessor(1);
+  IRBuilder<>(Bypass).CreateBr(VectorEntry);
   Bypass->eraseFromParent();
   DT.applyUpdates(Updates);
-  if (CanUnrollRemainder)
+  // The full replacement erases L. Bound the original scalar remainder
+  // only when the replacement cannot be applied.
+  if (CanUnrollRemainder &&
+      !replaceVectorRemainder(L, *VectorEntry, DT, SE, LI, TTI, CostKind))
     enableBoundedRemainderUnroll(L, SE);
+}
+
+/// Replace the vector and scalar remainders with an in-bounds window
+/// covering the uncounted bytes. On success both original loops are erased.
+bool TinyByteCount::replaceVectorRemainder(
+    Loop &ScalarTail, BasicBlock &Entry, DominatorTree &DT,
+    ScalarEvolution &SE, LoopInfo &LI, const TargetTransformInfo &TTI,
+    TTI::TargetCostKind CostKind) {
+  using namespace PatternMatch;
+  auto *EntryBranch = dyn_cast<CondBrInst>(Entry.getTerminator());
+  if (!EntryBranch ||
+      EntryBranch->getSuccessor(0) == EntryBranch->getSuccessor(1) ||
+      !match(EntryBranch->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_ULT, m_Specific(TripCount),
+                            m_SpecificInt(16))))
+    return false;
+
+  BasicBlock *Preheader = EntryBranch->getSuccessor(0);
+  BasicBlock *Header = Preheader->getSingleSuccessor();
+  Loop *Epilogue = Header ? LI.getLoopFor(Header) : nullptr;
+  if (!Epilogue || Epilogue == &ScalarTail || Epilogue->getHeader() != Header ||
+      Epilogue->getParentLoop() || Epilogue->getNumBlocks() != 1 ||
+      Epilogue->getLoopPreheader() != Preheader ||
+      Epilogue->getLoopLatch() != Header ||
+      !Preheader->hasNPredecessors(2) ||
+      !Header->getDataLayout().isLittleEndian() ||
+      !hasNItems(Header->phis(), 2))
+    return false;
+
+  BasicBlock *Middle = Epilogue->getUniqueExitBlock();
+  auto *MiddleBranch = Middle ? dyn_cast<CondBrInst>(Middle->getTerminator())
+                              : nullptr;
+  BasicBlock *Exit = Result->getParent();
+  if (!MiddleBranch || !hasSingleElement(Exit->phis()) ||
+      MiddleBranch->getSuccessor(0) != Exit ||
+      MiddleBranch->getSuccessor(1) == Exit ||
+      Middle->getSinglePredecessor() != Header || !Middle->phis().empty())
+    return false;
+
+  auto *I8 = Type::getInt8Ty(Header->getContext());
+  IntrinsicInst *Shuffle = nullptr;
+  LoadInst *Input = nullptr;
+  for (Instruction &I : *Header) {
+    if (auto *Load = dyn_cast<LoadInst>(&I)) {
+      if (Input || !Load->isSimple() ||
+          Load->getType() != FixedVectorType::get(I8, 4))
+        return false;
+      Input = Load;
+    } else if (auto *II = dyn_cast<IntrinsicInst>(&I);
+               II && II->getIntrinsicID() == Intrinsic::vector_shuffle) {
+      if (Shuffle)
+        return false;
+      Shuffle = II;
+    }
+  }
+
+  Value *Wide = nullptr;
+  if (!Input || !Shuffle ||
+      !match(Shuffle->getArgOperand(1), m_LShr(m_Value(Wide), m_SpecificInt(4))))
+    return false;
+  auto *Pad = dyn_cast<ShuffleVectorInst>(Wide);
+  if (!Pad || !match(Pad->getOperand(0), m_Freeze(m_Specific(Input))))
+    return false;
+  auto *Biases = dyn_cast<ConstantDataVector>(Shuffle->getArgOperand(0));
+  auto *Pointer = dyn_cast<GetElementPtrInst>(Input->getPointerOperand());
+  if (!Biases || Biases->getType() != FixedVectorType::get(I8, 16) ||
+      (Biases->getElementAsInteger(0) & 0x80) || !Pointer ||
+      Pointer->getNumIndices() != 1 ||
+      !Pointer->getSourceElementType()->isIntegerTy(8) ||
+      !isa<Argument>(Pointer->getPointerOperand()) ||
+      Header->getDataLayout().getIndexTypeSizeInBits(Pointer->getType()) !=
+          TripCount->getType()->getIntegerBitWidth())
+    return false;
+
+  auto *Index = dyn_cast<PHINode>(Pointer->getOperand(1));
+  if (!Index || Index->getParent() != Header ||
+      Index->getBasicBlockIndex(Preheader) < 0)
+    return false;
+  PHINode *Total = &*Header->phis().begin();
+  if (Total == Index)
+    Total = cast<PHINode>(Total->getNextNode());
+  if (Total->getType() != Result->getType() ||
+      Total->getBasicBlockIndex(Header) < 0 ||
+      Total->getBasicBlockIndex(Preheader) < 0 ||
+      Result->getBasicBlockIndex(Middle) < 0 ||
+      Result->getIncomingValueForBlock(Middle) !=
+          Total->getIncomingValueForBlock(Header))
+    return false;
+  Value *InitialTotal = Total->getIncomingValueForBlock(Preheader);
+  auto *Start = dyn_cast<PHINode>(Index->getIncomingValueForBlock(Preheader));
+  if (!Start || Start->getParent() != Preheader ||
+      Start->getNumIncomingValues() != 2 ||
+      Start->getBasicBlockIndex(&Entry) < 0 ||
+      !match(Start->getIncomingValueForBlock(&Entry), m_ZeroInt()))
+    return false;
+  // Entry reaches the cleanup with 4–15 bytes. The other incoming edge
+  // passes n & 15 bytes after the main loop.
+  unsigned MainStartIndex = Start->getIncomingBlock(0) == &Entry ? 1 : 0;
+  BasicBlock *Bypass = Start->getIncomingBlock(MainStartIndex);
+  Value *MainStart = Start->getIncomingValue(MainStartIndex);
+  auto *Gate = dyn_cast<CondBrInst>(Bypass->getTerminator());
+  Value *Remainder = nullptr;
+  if (!Gate || Gate->getSuccessor(1) != Preheader ||
+      Gate->getSuccessor(0) == Preheader ||
+      !match(MainStart, m_Sub(m_Specific(TripCount), m_Value(Remainder))) ||
+      !match(Remainder, m_c_And(m_Specific(TripCount), m_SpecificInt(15))) ||
+      !match(Gate->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_ULT, m_Specific(Remainder),
+                            m_SpecificInt(4))))
+    return false;
+
+  // Check the incoming edges before looking up their PHI operands.
+  BasicBlock *ScalarPH = ScalarTail.getLoopPreheader();
+  BasicBlock *ScalarHeader = ScalarTail.getHeader();
+  BasicBlock *MainMiddle = Bypass->getSinglePredecessor();
+  auto *MainBranch = MainMiddle
+                         ? dyn_cast<CondBrInst>(MainMiddle->getTerminator())
+                         : nullptr;
+  if (!ScalarPH || !MainBranch || MainBranch->getSuccessor(0) != Exit ||
+      MainBranch->getSuccessor(1) != Bypass ||
+      !DT.dominates(BasicBlockEdge(&Entry, EntryBranch->getSuccessor(1)),
+                    MainMiddle) ||
+      !match(MainBranch->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(TripCount),
+                            m_Specific(MainStart))) ||
+      Gate->getSuccessor(0) != ScalarPH ||
+      MiddleBranch->getSuccessor(1) != ScalarPH ||
+      !ScalarPH->hasNPredecessors(2) || ScalarTail.getNumBlocks() != 1 ||
+      ScalarTail.getLoopLatch() != ScalarHeader ||
+      ScalarTail.getUniqueExitBlock() != Exit)
+    return false;
+
+  auto *MergeTotal = dyn_cast<PHINode>(InitialTotal);
+  if (!MergeTotal || MergeTotal->getParent() != Preheader ||
+      MergeTotal->getBasicBlockIndex(Bypass) < 0 ||
+      Result->getBasicBlockIndex(MainMiddle) < 0 ||
+      Result->getBasicBlockIndex(ScalarHeader) < 0 ||
+      Result->getIncomingValueForBlock(ScalarHeader) != Update)
+    return false;
+  Value *MainTotal = Result->getIncomingValueForBlock(MainMiddle);
+  if (MergeTotal->getIncomingValueForBlock(Bypass) != MainTotal)
+    return false;
+
+  // Each live-out of the deleted blocks must be carried on a deleted edge.
+  BasicBlock *Dead[] = {Header, Middle, ScalarPH, ScalarHeader};
+  for (BasicBlock *BB : Dead)
+    for (Instruction &I : *BB) {
+      if (I.mayHaveSideEffects())
+        return false;
+      for (Use &U : I.uses()) {
+        auto *User = cast<Instruction>(U.getUser());
+        if (is_contained(Dead, User->getParent()))
+          continue;
+        auto *Phi = dyn_cast<PHINode>(User);
+        if (!Phi || !is_contained(Dead, Phi->getIncomingBlock(U)))
+          return false;
+      }
+    }
+
+  auto LoadCost = [&](unsigned Width) {
+    return TTI.getMemoryOpCost(Instruction::Load, FixedVectorType::get(I8, Width),
+                               Align(1), Pointer->getPointerAddressSpace(),
+                               CostKind);
+  };
+  // Two windows replace up to three narrow loads and evaluations. Avoid
+  // the expansion on targets where a window load has a larger lowering cost.
+  InstructionCost Four = LoadCost(4);
+  InstructionCost Eight = LoadCost(8);
+  if (!Four.isValid() || !Eight.isValid() || !LoadCost(16).isValid() ||
+      Eight > Four)
+    return false;
+
+  Function *F = Header->getParent();
+  BasicBlock *Load4 = BasicBlock::Create(F->getContext(), "vec.tail.load4",
+                                        F, Header);
+  BasicBlock *Load8 = BasicBlock::Create(F->getContext(), "vec.tail.load8",
+                                        F, Header);
+  BasicBlock *Finish = BasicBlock::Create(F->getContext(), "vec.tail.finish",
+                                         F, Header);
+  SE.forgetTopmostLoop(Epilogue);
+  SE.forgetTopmostLoop(&ScalarTail);
+  for (PHINode &Phi : Preheader->phis())
+    SE.forgetValue(&Phi);
+  for (BasicBlock *Succ : successors(Middle))
+    for (PHINode &Phi : Succ->phis())
+      SE.forgetValue(&Phi);
+  SE.forgetBlockAndLoopDispositions();
+
+  auto *TripTy = cast<IntegerType>(TripCount->getType());
+  Instruction *OldBranch = Preheader->getTerminator();
+  IRBuilder<> B(OldBranch);
+  auto *Byte = B.getInt8Ty();
+  Value *Src = Pointer->getPointerOperand();
+  Value *First = B.CreateGEP(Byte, Src, Start);
+  // The remainder is 4–15 bytes, so bit 3 selects the load width.
+  Value *WideTail = B.CreateAnd(TripCount, ConstantInt::get(TripTy, 8));
+  B.CreateCondBr(B.CreateIsNull(WideTail), Load4, Load8);
+  OldBranch->eraseFromParent();
+
+  B.SetInsertPoint(Finish);
+  auto *Combined = B.CreatePHI(FixedVectorType::get(Byte, 16), 2);
+  auto LoadWindows = [&](BasicBlock *BB, unsigned Width) {
+    IRBuilder<> LoadBuilder(BB);
+    auto *Half = FixedVectorType::get(Byte, Width);
+    Value *TailIndex = LoadBuilder.CreateSub(
+        TripCount, ConstantInt::get(TripTy, Width));
+    auto *Head = LoadBuilder.CreateAlignedLoad(Half, First, Align(1));
+    auto *Tail = LoadBuilder.CreateAlignedLoad(
+        Half, LoadBuilder.CreateGEP(Byte, Src, TailIndex), Align(1));
+    SmallVector<int, 16> Concat;
+    for (unsigned I = 0; I != 2 * Width; ++I)
+      Concat.push_back(I);
+    Value *Windows = LoadBuilder.CreateShuffleVector(
+        LoadBuilder.CreateFreeze(Tail), LoadBuilder.CreateFreeze(Head), Concat);
+    if (Width == 4) {
+      Concat.resize(16, 8);
+      Windows = LoadBuilder.CreateShuffleVector(
+          Windows, Constant::getNullValue(Windows->getType()), Concat);
+    }
+    Combined->addIncoming(Windows, BB);
+    LoadBuilder.CreateBr(Finish);
+  };
+  LoadWindows(Load4, 4);
+  LoadWindows(Load8, 8);
+
+  // Every tail-window byte contributes. Of the head window, only its first
+  // Length - Width bytes precede the start of the tail. Thus the valid lanes
+  // are precisely the low Length lanes after putting the tail first.
+  Value *Mask =
+      B.CreateZExt(getByteCountMask(B, Combined, Biases), B.getInt32Ty());
+  Value *CountBits = B.CreateAnd(B.CreateZExtOrTrunc(TripCount, B.getInt32Ty()),
+                                B.getInt32(15), "vec.tail.length");
+  Value *Valid =
+      B.CreateSub(B.CreateShl(B.getInt32(1), CountBits), B.getInt32(1));
+  Value *Selected = B.CreateAnd(Mask, Valid);
+  Value *Amount = B.CreateZExt(B.CreateUnaryIntrinsic(Intrinsic::ctpop, Selected),
+                              Total->getType());
+  Result->addIncoming(B.CreateAdd(InitialTotal, Amount), Finish);
+  B.CreateBr(Exit);
+
+  // The main loop has already counted n & -16 bytes. Its exact-multiple
+  // exit bypasses this block; otherwise the last 16-byte window is in
+  // bounds and only its highest n & 15 lanes remain to be counted.
+  B.SetInsertPoint(Gate);
+  Value *LastOffset = B.CreateSub(TripCount, ConstantInt::get(TripTy, 16));
+  Value *LastPtr = B.CreateGEP(Byte, Src, LastOffset);
+  auto *Last = B.CreateAlignedLoad(FixedVectorType::get(Byte, 16),
+                                   LastPtr, Align(1));
+  Value *LastMask =
+      B.CreateZExt(getByteCountMask(B, B.CreateFreeze(Last), Biases),
+                   B.getInt32Ty());
+  Value *Shift = B.CreateSub(B.getInt32(16),
+                            B.CreateZExtOrTrunc(Remainder, B.getInt32Ty()));
+  Value *LastCount = B.CreateZExt(
+      B.CreateUnaryIntrinsic(Intrinsic::ctpop, B.CreateLShr(LastMask, Shift)),
+      Total->getType());
+  Result->addIncoming(B.CreateAdd(MainTotal, LastCount), Bypass);
+  Preheader->removePredecessor(Bypass, /*KeepOneInputPHIs=*/true);
+  B.CreateBr(Exit);
+  Gate->eraseFromParent();
+
+  DT.applyUpdates({{DominatorTree::Delete, Preheader, Header},
+                   {DominatorTree::Insert, Preheader, Load4},
+                   {DominatorTree::Insert, Preheader, Load8},
+                   {DominatorTree::Insert, Load4, Finish},
+                   {DominatorTree::Insert, Load8, Finish},
+                   {DominatorTree::Insert, Finish, Exit},
+                   {DominatorTree::Delete, Bypass, ScalarPH},
+                   {DominatorTree::Delete, Bypass, Preheader},
+                   {DominatorTree::Insert, Bypass, Exit}});
+  LI.erase(Epilogue);
+  LI.erase(&ScalarTail);
+  DomTreeUpdater DTU(DT, DomTreeUpdater::UpdateStrategy::Eager);
+  DeleteDeadBlocks(Dead, &DTU, /*KeepOneInputPHIs=*/true);
+  return true;
 }
 
 /// Expose the scalar loop's bound to the unroller without changing its address
@@ -6373,10 +6671,6 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
   TTI.getUnrollingPreferences(OrigLoop, SE, UP, ORE);
   bool UnrollVectorizedLoop = UP.UnrollVectorizedLoop;
 
-  // Forget the original loop and block dispositions.
-  SE.forgetLoop(OrigLoop);
-  SE.forgetBlockAndLoopDispositions();
-
   //===------------------------------------------------===//
   //
   // Notice: any optimization or new instruction that go
@@ -6404,12 +6698,21 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       BestVPlan.getScalarPreheader())
     FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
 
-  bool TryFourByteCount =
+  bool IsFourByteEpilogue =
       EpilogueVecKind == EpilogueVectorizationKind::Epilogue &&
-      BestVF == ElementCount::getFixed(4) && BestUF == 1 && !HasTailFolded &&
-      !Config.OptForSize &&
+      BestVF == ElementCount::getFixed(4);
+  bool IsFullByteMainLoop =
+      EpilogueVecKind != EpilogueVectorizationKind::Epilogue &&
+      BestVF == FullByteCountVF;
+  bool TryByteCountShuffle =
+      (IsFourByteEpilogue || IsFullByteMainLoop) && BestUF == 1 &&
+      !HasTailFolded && !Config.OptForSize &&
       matchByteCountTableLoad(*OrigLoop, *Legal, TTI, WiderByteCountVF);
 
+  // The byte-count legality query can populate SCEV caches. Invalidate the
+  // original loop after all preflight queries, just before changing its CFG.
+  SE.forgetLoop(OrigLoop);
+  SE.forgetBlockAndLoopDispositions();
   BestVPlan.execute(&State);
 
   if (FirstCheck) {
@@ -6435,8 +6738,10 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       DisableRuntimeUnroll, UnrollVectorizedLoop);
 
   // 3. Remove redundant induction instructions, if a vector loop remains.
-  if (HeaderVPBB)
-    legacyCSE(State.CFG.VPBB2IRBB.lookup(HeaderVPBB));
+  BasicBlock *HeaderBB =
+      HeaderVPBB ? State.CFG.VPBB2IRBB.lookup(HeaderVPBB) : nullptr;
+  if (HeaderBB)
+    legacyCSE(HeaderBB);
 
   // Wrap the generated blocks in VPIRBasicBlocks, so they can be used in the
   // epilogue plan.
@@ -6450,9 +6755,9 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       }
 
   // Nothing uses the recipe-to-value map after this point.
-  if (TryFourByteCount && HeaderVPBB)
-    if (BasicBlock *BB = State.CFG.VPBB2IRBB.lookup(HeaderVPBB))
-      lowerFourByteCount(*BB, TTI, Config.CostKind, SE);
+  if (TryByteCountShuffle && HeaderBB)
+    lowerByteCountWithShuffle(*HeaderBB, BestVF.getFixedValue(), TTI,
+                              Config.CostKind, SE);
 
   return ExpandedSCEVs;
 }
@@ -9371,9 +9676,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
         EpilogueVF, /*BestUF=*/1, BestEpiPlan, Checks.hasChecks(),
         LoopVectorizationPlanner::EpilogueVectorizationKind::Epilogue);
     if (TinyCount)
-      TinyCount->redirectBypass(*L, *EntryBB, *DT, *PSE.getSE());
+      TinyCount->redirectBypass(*L, *EntryBB, *DT, *PSE.getSE(), *LI,
+                                *TTI, Config.CostKind);
     DEBUG_WITH_TYPE(VerboseDebug, {
-      dbgs() << "final fn:\n" << *L->getHeader()->getParent() << "\n";
+      dbgs() << "final fn:\n" << *EntryBB->getParent() << "\n";
     });
     ++LoopsEpilogueVectorized;
   } else {
