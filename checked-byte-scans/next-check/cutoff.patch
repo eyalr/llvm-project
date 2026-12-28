@@ -1,0 +1,24 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index 74cb96e..212178e 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -5822,12 +5822,15 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+   if (!canReadRoundedByteScan(Input, TC, L, VF, PSE, DT, AC))
+     return false;
+ 
+-  // With at most two input bytes, the first-byte check would leave at most one
+-  // byte to scan. Keep those trip counts on the scalar path.
++  // Keep tiny scans scalar. A wide load and a mask reduction are unlikely to
++  // pay off when at most an eighth of its lanes are needed. Preserve the
++  // two-byte bypass at narrower widths and cap it at four bytes.
++  unsigned ScalarCutoff = std::clamp(VF.getFixedValue() / 8, 2u, 4u);
+   VPBuilder EntryBuilder(EntryCheck);
+   EntryCheck->setOperand(
+-      0, EntryBuilder.createICmp(CmpInst::ICMP_ULE, TC,
+-                                 Plan.getConstantInt(TC->getScalarType(), 2)));
++      0, EntryBuilder.createICmp(
++             CmpInst::ICMP_ULE, TC,
++             Plan.getConstantInt(TC->getScalarType(), ScalarCutoff)));
+ 
+   // Padding has no source-level alias tags. The no-hit edge uses the same
+   // constants as exhaustion of the original scalar trip count.

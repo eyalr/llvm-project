@@ -1,0 +1,532 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index 0c81657..6576167 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -6419,16 +6419,24 @@ struct ByteClassification {
+   struct Range {
+     unsigned Begin;
+     unsigned End; // Exclusive.
++    unsigned ClearBit = 0;
+   };
+ 
+   std::array<unsigned, 2> Outputs;
+   std::array<SmallVector<Range, MaxRanges>, 2> Ranges;
+   bool Toggle;
++  bool FoldedPredicate;
+ 
+   static std::optional<ByteClassification>
+   get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+-      const DataLayout &DL, unsigned Mask,
+-      std::optional<unsigned> AdditionalMember = std::nullopt);
++      const DataLayout &DL, unsigned Mask, std::optional<bool> FoldEqualZero,
++      std::optional<unsigned> AdditionalMember);
++
++  static bool mergePairedRanges(SmallVectorImpl<Range> &Ranges);
++
++private:
++  static std::optional<ByteClassification>
++  classifyRanges(ArrayRef<unsigned> Values, bool Toggle, bool FoldedPredicate);
+ };
+ 
+ struct ByteTableAddress {
+@@ -6448,6 +6456,7 @@ struct ByteTableLookup {
+ std::optional<ByteClassification>
+ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+                         const DataLayout &DL, unsigned Mask,
++                        std::optional<bool> FoldEqualZero,
+                         std::optional<unsigned> AdditionalMember) {
+   // Recognize two constant outputs or a map that toggles fixed input bits
+   // for one byte class. The latter also handles identity-or-case mappings.
+@@ -6459,34 +6468,47 @@ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+     if (!C)
+       return std::nullopt;
+     Values[I] = C->getZExtValue() & Mask;
+-    if (AdditionalMember)
+-      Values[I] = Values[I] != 0 || I == *AdditionalMember;
+     if (Outputs.size() <= 2 && !is_contained(Outputs, Values[I]))
+       Outputs.push_back(Values[I]);
+     if (Toggles.size() <= 2 && !is_contained(Toggles, Values[I] ^ I))
+       Toggles.push_back(Values[I] ^ I);
+-    if (Outputs.size() > 2 && Toggles.size() > 2)
++    if (!FoldEqualZero && Outputs.size() > 2 && Toggles.size() > 2)
+       return std::nullopt;
+   }
+ 
++  bool Toggle = Outputs.size() > 2;
++  if (!Toggle || (Toggles.size() <= 2 && is_contained(Toggles, 0u)))
++    if (auto Classification = classifyRanges(Values, Toggle, false))
++      return Classification;
++
++  // A zero test may still have a concise binary classification even when
++  // the masked table values themselves have too many distinct outputs or
++  // ranges. Reuse the decoded bytes and include any folded exception.
++  if (!FoldEqualZero)
++    return std::nullopt;
++  for (unsigned I = 0; I != NumBytes; ++I)
++    Values[I] = ((Values[I] == 0) == *FoldEqualZero) || AdditionalMember == I;
++  return classifyRanges(Values, false, true);
++}
++
++std::optional<ByteClassification>
++ByteClassification::classifyRanges(ArrayRef<unsigned> Values, bool Toggle,
++                                   bool FoldedPredicate) {
+   ByteClassification Result;
+-  Result.Toggle = Outputs.size() > 2;
+-  if (Result.Toggle) {
+-    if (!is_contained(Toggles, 0u))
+-      return std::nullopt;
+-    for (unsigned I = 0; I != NumBytes; ++I)
+-      Values[I] ^= I;
+-  }
++  Result.Toggle = Toggle;
++  Result.FoldedPredicate = FoldedPredicate;
++  auto ClassValue = [&](unsigned I) { return Values[I] ^ (Toggle ? I : 0); };
+ 
+   // Build both polarities. A complement can be cheaper, particularly when
+   // valid bytes make up most of the domain.
+-  Result.Outputs = {Values[0], Values[0]};
++  Result.Outputs = {ClassValue(0), ClassValue(0)};
+   for (unsigned Begin = 0; Begin != NumBytes;) {
+     unsigned End = Begin + 1;
+-    while (End != NumBytes && Values[End] == Values[Begin])
++    unsigned Value = ClassValue(Begin);
++    while (End != NumBytes && ClassValue(End) == Value)
+       ++End;
+-    unsigned Class = Values[Begin] != Result.Outputs[0];
+-    Result.Outputs[Class] = Values[Begin];
++    unsigned Class = Value != Result.Outputs[0];
++    Result.Outputs[Class] = Value;
+     Result.Ranges[Class].push_back({Begin, End});
+     Begin = End;
+     if (Result.Ranges[0].size() > MaxRanges &&
+@@ -6496,6 +6518,25 @@ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+   return Result;
+ }
+ 
++bool ByteClassification::mergePairedRanges(SmallVectorImpl<Range> &Ranges) {
++  for (unsigned I = 0; I < Ranges.size(); ++I) {
++    auto &A = Ranges[I];
++    for (unsigned J = I + 1; J < Ranges.size(); ++J) {
++      const auto &B = Ranges[J];
++      unsigned Bit = A.Begin ^ B.Begin;
++      // The two intervals must differ in exactly one bit for their entire
++      // length. With ascending runs, that bit is clear in the first run.
++      if (!isPowerOf2_32(Bit) || (A.Begin ^ (A.End - 1)) >= Bit ||
++          B.End != A.End + Bit)
++        continue;
++      A.ClearBit = Bit;
++      Ranges.erase(Ranges.begin() + J);
++      return true;
++    }
++  }
++  return false;
++}
++
+ static std::optional<ByteTableAddress>
+ matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP) {
+   if (!Load->isSimple() || !Load->getType()->isIntegerTy(8))
+@@ -6661,35 +6702,46 @@ static void lowerByteClassificationTables(
+           Mask = C->getZExtValue();
+         }
+ 
++      VPInstruction *Predicate = nullptr;
++      std::optional<bool> FoldEqualZero;
++      if (auto *Test = dyn_cast_or_null<VPInstruction>(Root->getSingleUser())) {
++        CmpPredicate Pred;
++        auto *TestValue = static_cast<VPValue *>(Test);
++        if ((match(TestValue, m_ICmp(Pred, m_Specific(Root), m_ZeroInt())) ||
++             match(TestValue, m_ICmp(Pred, m_ZeroInt(), m_Specific(Root)))) &&
++            (Pred == ICmpInst::ICMP_EQ || Pred == ICmpInst::ICMP_NE)) {
++          Predicate = Test;
++          FoldEqualZero = Pred == ICmpInst::ICMP_EQ;
++        }
++      }
++
++      std::optional<unsigned> AdditionalMember;
++      if (IsDeferred && FoldEqualZero && !*FoldEqualZero) {
++        // An exception can bring the profiled predicate within the range
++        // limit. Only consume the disjunction when it is the only user of
++        // the comparison.
++        auto *Union =
++            dyn_cast_or_null<VPInstruction>(Predicate->getSingleUser());
++        const APInt *Exception;
++        if (Union &&
++            match(Union, m_c_Binary<Instruction::Or>(
++                             m_Specific(Predicate),
++                             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(Byte),
++                                            m_APInt(Exception))))) {
++          Predicate = Union;
++          AdditionalMember = Exception->getZExtValue();
++        }
++      }
++
+       Type *ByteTy = Load->getType();
+       auto Classification = ByteClassification::get(
+           Lookup->Address.Table->getInitializer(), ByteTy,
+-          Lookup->Address.IndexBits, Load->getDataLayout(), Mask);
+-      if (!Classification && IsDeferred) {
+-        // Folding an exception into the predicate can make one of the byte
+-        // classes small enough to express as ranges. Only consume the table
+-        // result when the comparison and disjunction are its sole users.
+-        auto *Test = dyn_cast_or_null<VPInstruction>(Root->getSingleUser());
+-        if (!Test || !match(static_cast<VPValue *>(Test),
+-                            m_SpecificICmp(ICmpInst::ICMP_NE, m_Specific(Root),
+-                                           m_ZeroInt())))
+-          continue;
+-        auto *Union = dyn_cast_or_null<VPInstruction>(Test->getSingleUser());
+-        const APInt *Exception;
+-        if (!Union || !match(Union, m_c_Binary<Instruction::Or>(
+-                                        m_Specific(Test),
+-                                        m_SpecificICmp(ICmpInst::ICMP_EQ,
+-                                                       m_Specific(Byte),
+-                                                       m_APInt(Exception)))))
+-          continue;
+-        Classification = ByteClassification::get(
+-            Lookup->Address.Table->getInitializer(), ByteTy,
+-            Lookup->Address.IndexBits, Load->getDataLayout(), Mask,
+-            Exception->getZExtValue());
+-        Root = Union;
+-      }
++          Lookup->Address.IndexBits, Load->getDataLayout(), Mask, FoldEqualZero,
++          AdditionalMember);
+       if (!Classification)
+         continue;
++      if (Classification->FoldedPredicate)
++        Root = Predicate;
+       uint64_t ProfiledRunLength =
+           IsDeferred ? getProfiledByteScanRunLength(*Root, L) : 0;
+       if (IsDeferred && ProfiledRunLength <= 1)
+@@ -6731,14 +6783,18 @@ static void lowerByteClassificationTables(
+                    : std::pair{SelectCost, false};
+       };
+ 
+-      auto RangeCost = [&](unsigned Class, ElementCount VF) -> InstructionCost {
+-        auto &Runs = Ranges[Class];
++      auto RangeCost = [&](unsigned Class,
++                           ArrayRef<ByteClassification::Range> Runs,
++                           ElementCount VF) -> InstructionCost {
+         if (Runs.size() > MaxRanges)
+           return InstructionCost::getInvalid();
+         auto *Bytes = VectorType::get(ByteTy, VF);
+         auto *Preds = CmpInst::makeCmpResultType(Bytes);
+         InstructionCost Cost = 0;
+-        for (auto [Begin, End] : Runs) {
++        for (auto [Begin, End, ClearBit] : Runs) {
++          if (ClearBit)
++            Cost +=
++                TTI.getArithmeticInstrCost(Instruction::And, Bytes, CostKind);
+           auto Pred = ICmpInst::ICMP_ULT;
+           if (End == Begin + 1)
+             Pred = ICmpInst::ICMP_EQ;
+@@ -6761,7 +6817,11 @@ static void lowerByteClassificationTables(
+       };
+ 
+       unsigned Class =
+-          RangeCost(0, Range.Start) < RangeCost(1, Range.Start) ? 0 : 1;
++          RangeCost(0, Ranges[0], Range.Start) <
++                  RangeCost(1, Ranges[1], Range.Start)
++              ? 0
++              : 1;
++      ArrayRef<ByteClassification::Range> Runs = Ranges[Class];
+       auto LookupCost = TTI.getInstructionCost(Load, CostKind) +
+                         TTI.getInstructionCost(Lookup->GEP, CostKind);
+       if (!LookupCost.isValid())
+@@ -6769,16 +6829,30 @@ static void lowerByteClassificationTables(
+       bool UseMask =
+           !Ranges[Class].empty() &&
+           ResultCost(Class, VectorType::get(ByteTy, Range.Start)).second;
+-      auto IsProfitable = [&](ElementCount VF) {
++      auto IsProfitable = [&](ArrayRef<ByteClassification::Range> Candidate,
++                              ElementCount VF) {
+         if (IsDeferred &&
+             ProfiledRunLength < estimateElementCount(VF, VScaleForTuning))
+           return false;
+         auto *Bytes = VectorType::get(ByteTy, VF);
+-        InstructionCost Cost = RangeCost(Class, VF);
+-        if (!Cost.isValid() || TTI.getNumberOfParts(Bytes) != 1 ||
++        InstructionCost Cost = RangeCost(Class, Candidate, VF);
++        InstructionCost PredicateCost = 0;
++        if (Classification->FoldedPredicate && !AdditionalMember) {
++          // The old plan would still perform these varying operations after
++          // collecting the table results. Charge each once per vector.
++          auto Pred = *FoldEqualZero ? ICmpInst::ICMP_EQ : ICmpInst::ICMP_NE;
++          auto *Preds = CmpInst::makeCmpResultType(Bytes);
++          PredicateCost = TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds,
++                                                Pred, CostKind);
++          if (Mask != 255)
++            PredicateCost +=
++                TTI.getArithmeticInstrCost(Instruction::And, Bytes, CostKind);
++        }
++        if (!Cost.isValid() || !PredicateCost.isValid() ||
++            TTI.getNumberOfParts(Bytes) != 1 ||
+             (!Ranges[Class].empty() &&
+              UseMask != ResultCost(Class, Bytes).second) ||
+-            Cost >= LookupCost * VF.getKnownMinValue())
++            Cost >= LookupCost * VF.getKnownMinValue() + PredicateCost)
+           return false;
+ 
+         Align Alignment = Load->getAlign();
+@@ -6789,14 +6863,36 @@ static void lowerByteClassificationTables(
+                                             Alignment, Load);
+           InstructionCost GatherCost =
+               TTI.getMemIntrinsicInstrCost(Gather, CostKind);
+-          if (GatherCost.isValid() && Cost >= GatherCost)
++          if (GatherCost.isValid() && Cost >= GatherCost + PredicateCost)
+             return false;
+         }
+         return true;
+       };
+-      if (!LoopVectorizationPlanner::getDecisionAndClampRange(IsProfitable,
+-                                                              Range))
++      // Try factoring a pair only if the original ranges are too costly.
++      // For example, clearing the case bit combines the two ASCII letter
++      // ranges while leaving the digits as a separate test.
++      SmallVector<ByteClassification::Range, MaxRanges> Paired;
++      if (Classification->FoldedPredicate && !AdditionalMember &&
++          Runs.size() <= MaxRanges) {
++        Paired.assign(Runs.begin(), Runs.end());
++        if (!ByteClassification::mergePairedRanges(Paired))
++          Paired.clear();
++      }
++      enum class RangeForm { None, Original, Paired };
++      auto ChooseRangeForm = [&](ElementCount VF) {
++        if (IsProfitable(Runs, VF))
++          return RangeForm::Original;
++        if (!Paired.empty() && IsProfitable(Paired, VF))
++          return RangeForm::Paired;
++        return RangeForm::None;
++      };
++      RangeForm Form = ChooseRangeForm(Range.Start);
++      LoopVectorizationPlanner::getDecisionAndClampRange(
++          [&](ElementCount VF) { return ChooseRangeForm(VF) == Form; }, Range);
++      if (Form == RangeForm::None)
+         continue;
++      if (Form == RangeForm::Paired)
++        Runs = Paired;
+ 
+       VPBuilder B(Root);
+       auto Constant = [&](unsigned N) {
+@@ -6813,20 +6909,24 @@ static void lowerByteClassificationTables(
+       // A lookup through an undef but in-bounds byte index can return one
+       // concrete table entry. Freeze the byte so that comparisons and
+       // downstream users of the classification agree on that entry.
+-      if (!Ranges[Class].empty() || Toggle)
++      if (!Runs.empty() || Toggle)
+         Byte = Widen(Instruction::Freeze, Byte);
+       VPValue *Condition = nullptr;
+-      for (auto [Begin, End] : Ranges[Class]) {
++      for (auto [Begin, End, ClearBit] : Runs) {
++        VPValue *Input = Byte;
++        if (ClearBit)
++          Input = Widen(Instruction::And,
++                        {Input, Constant((NumBytes - 1) ^ ClearBit)});
+         VPValue *InRange;
+         if (End == Begin + 1) {
+-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
++          InRange = Widen(Instruction::ICmp, {Input, Constant(Begin)},
+                           ICmpInst::ICMP_EQ);
+         } else if (End == NumBytes) {
+-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
++          InRange = Widen(Instruction::ICmp, {Input, Constant(Begin)},
+                           ICmpInst::ICMP_UGE);
+         } else {
+           VPValue *Offset =
+-              Begin ? Widen(Instruction::Sub, {Byte, Constant(Begin)}) : Byte;
++              Begin ? Widen(Instruction::Sub, {Input, Constant(Begin)}) : Input;
+           InRange = Widen(Instruction::ICmp, {Offset, Constant(End - Begin)},
+                           ICmpInst::ICMP_ULT);
+         }
+diff --git a/llvm/test/Transforms/LoopVectorize/X86/multi-flag-byte-classification.ll b/llvm/test/Transforms/LoopVectorize/X86/multi-flag-byte-classification.ll
+new file mode 100644
+index 0000000..52e22f8
+--- /dev/null
++++ b/llvm/test/Transforms/LoopVectorize/X86/multi-flag-byte-classification.ll
+@@ -0,0 +1,188 @@
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -force-vector-interleave=1 -enable-epilogue-vectorization=false -verify-each -vplan-verify-each -S %s | FileCheck %s
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -force-vector-width=4 -force-vector-interleave=1 -enable-epilogue-vectorization=false -verify-each -vplan-verify-each -S %s | FileCheck %s --check-prefix=MULTI
++
++; Letters and digits have distinct flag bits, but their union is a byte class.
++@flags = internal constant <{ [123 x i8], [133 x i8] }> <{ [123 x i8] c"\00\00\00\00\00\00\00\00\00\03\03\03\03\03\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\03\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\10\10\10\10\10\10\10\10\10\10\00\00\00\00\00\00\00\0A\0A\0A\0A\0A\0A\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\00\00\00\00\00\00\0A\0A\0A\0A\0A\0A\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08\08", [133 x i8] zeroinitializer }>, align 1
++
++@sane_ctype = dso_local local_unnamed_addr constant <{ [128 x i8], [128 x i8] }> <{ [128 x i8] c"@@@@@@@@@AA@@A@@@@@@@@@@@@@@@@@@\01   \10   \10\10\08\10  \10 \02\02\02\02\02\02\02\02\02\02     \08 \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\08\08\80\10  \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\10\10\80 @", [128 x i8] zeroinitializer }>, align 16
++
++define void @is_alnum(ptr noalias readonly %src, ptr noalias writeonly %dst, i64 %n) {
++; CHECK-LABEL: define void @is_alnum(
++; CHECK:       vector.body:
++; CHECK:         [[BYTE:%.*]] = load <[[VF:[0-9]+]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:         [[FROZEN:%.*]] = freeze <[[VF]] x i8> [[BYTE]]
++; CHECK:         icmp ult <[[VF]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:         store <[[VF]] x i8>
++; CHECK:       loop:
++; CHECK:         getelementptr inbounds {{.*}}@flags
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @flags, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %alnum.flags = and i8 %flags, 24
++  %class = icmp ne i8 %alnum.flags, 0
++  %out = zext i1 %class to i8
++  %dst.ptr = getelementptr inbounds i8, ptr %dst, i64 %i
++  store i8 %out, ptr %dst.ptr, align 1
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret void
++}
++
++define void @is_not_alnum(ptr noalias readonly %src, ptr noalias writeonly %dst, i64 %n) {
++; CHECK-LABEL: define void @is_not_alnum(
++; CHECK:       vector.body:
++; CHECK:         [[BYTE:%.*]] = load <[[VF:[0-9]+]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:         [[FROZEN:%.*]] = freeze <[[VF]] x i8> [[BYTE]]
++; CHECK:         icmp ult <[[VF]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:         store <[[VF]] x i8>
++; CHECK:       loop:
++; CHECK:         getelementptr inbounds {{.*}}@flags
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @flags, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %alnum.flags = and i8 %flags, 24
++  %class = icmp eq i8 0, %alnum.flags
++  %out = zext i1 %class to i8
++  %dst.ptr = getelementptr inbounds i8, ptr %dst, i64 %i
++  store i8 %out, ptr %dst.ptr, align 1
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret void
++}
++
++; One output still needs the separate letter and digit bits.
++define void @preserve_flag_bits(ptr noalias readonly %src, ptr noalias writeonly %dst,
++                                ptr noalias writeonly %flag.output, i64 %n) {
++; MULTI-LABEL: define void @preserve_flag_bits(
++; MULTI:       vector.body:
++; MULTI:         getelementptr inbounds {{.*}}@flags
++; MULTI:       loop:
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @flags, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %alnum.flags = and i8 %flags, 24
++  %class = icmp ne i8 %alnum.flags, 0
++  %flags.ptr = getelementptr inbounds i8, ptr %flag.output, i64 %i
++  store i8 %alnum.flags, ptr %flags.ptr, align 1
++  %out = zext i1 %class to i8
++  %dst.ptr = getelementptr inbounds i8, ptr %dst, i64 %i
++  store i8 %out, ptr %dst.ptr, align 1
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret void
++}
++
++declare i64 @llvm.umin.i64(i64, i64)
++
++; The folded predicate is still the root of the profiled early exit.
++define i64 @find_non_alnum(ptr readonly dereferenceable(256) %src, i64 %n) {
++; CHECK-LABEL: define i64 @find_non_alnum(
++; CHECK:       vector.body:
++; CHECK:         load <[[VF:[0-9]+]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:         icmp ult <[[VF]] x i8>
++; CHECK-NOT:     @flags
++; CHECK:       vector.early.exit:
++; CHECK:         @llvm.experimental.cttz.elts.i64.v[[VF]]i1
++entry:
++  %limit = call i64 @llvm.umin.i64(i64 %n, i64 256)
++  %empty = icmp eq i64 %limit, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @flags, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %alnum.flags = and i8 %flags, 24
++  %stop = icmp eq i8 %alnum.flags, 0
++  br i1 %stop, label %exit, label %latch, !prof !0
++
++latch:
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %limit
++  br i1 %done, label %exit, label %loop
++
++exit:
++  %result = phi i64 [ %i, %loop ], [ 0, %entry ], [ %limit, %latch ]
++  ret i64 %result
++}
++
++; The pointer induction and i32 reduction model Git's blame score. At VF8,
++; combining the case ranges makes the classifier cheaper than table lookups.
++define i32 @count_alnum(ptr readonly %start, ptr readonly %end) {
++; CHECK-LABEL: define i32 @count_alnum(
++; CHECK:       vector.body:
++; CHECK:         [[BYTE:%.*]] = load <8 x i8>
++; CHECK-NOT:     @sane_ctype
++; CHECK:         [[FROZEN:%.*]] = freeze <8 x i8> [[BYTE]]
++; CHECK:         icmp ult <8 x i8>
++; CHECK:         and <8 x i8> [[FROZEN]], splat (i8 -33)
++; CHECK-NOT:     @sane_ctype
++; CHECK:       middle.block:
++; CHECK:       loop:
++; CHECK:         getelementptr inbounds {{.*}}@sane_ctype
++entry:
++  %nonempty = icmp ult ptr %start, %end
++  br i1 %nonempty, label %loop, label %exit
++
++loop:
++  %p = phi ptr [ %start, %entry ], [ %next, %loop ]
++  %score = phi i32 [ 1, %entry ], [ %score.next, %loop ]
++  %byte = load i8, ptr %p, align 1
++  %offset = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %offset
++  %flags = load i8, ptr %table.ptr, align 1
++  %masked = and i8 %flags, 6
++  %isalnum = icmp ne i8 %masked, 0
++  %one.or.zero = zext i1 %isalnum to i32
++  %score.next = add i32 %score, %one.or.zero
++  %next = getelementptr inbounds i8, ptr %p, i64 1
++  %continue = icmp ult ptr %next, %end
++  br i1 %continue, label %loop, label %exit
++
++exit:
++  %result = phi i32 [ 1, %entry ], [ %score.next, %loop ]
++  ret i32 %result
++}
++
++!0 = !{!"branch_weights", i32 1, i32 10000}

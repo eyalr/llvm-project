@@ -1,0 +1,162 @@
+{
+  "cpu": 6,
+  "march": "x86-64-v3",
+  "trials": 12,
+  "period_ms": 400,
+  "kernel": "filter",
+  "prefixes": false,
+  "git": {
+    "archive_sha256": "70130ac46c6d5e2f0fee99213b9dfe2ab9b47807863410e1a95d8bbce00fd76b",
+    "file_sha256": {
+      "blame.c": "8bcbbadf3cc02bb2725d71175d37e064e65e40a77bc09de2a2fa642a76eed7c3",
+      "apply.c": "739942489c44ed888bb3415a783b126b6835ac005b5048f71ee875f19d1f36aa",
+      "diff.c": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78",
+      "ctype.c": "ef2be0e95b607f509f1fc1cc6ed458bba0a2ae3f9cb94fcf799c3cd54b10a4d8",
+      "sane-ctype.h": "1ce24228b4ae191d12e330e90e71ed50d79e86074bd31fc109452917d5bb6e21"
+    }
+  },
+  "variants": {
+    "up": {
+      "dso": "upstream.so",
+      "dso_sha256": "09e63dbfde74d9d0ba3620c90cf2d5d9099148bd1301098bd0b0b68d0753e9b1",
+      "compile_peak_rss_kib": 102748,
+      "symbol_bytes": {
+        "alnum": 796,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 986,
+        "nonalnum": 796
+      },
+      "text_section_bytes": 4608,
+      "symbol_text_sha256": {
+        "alnum": "b5d019fa47dca9ac1a8c5421a09238bd7bc7af63b96d0ee57ea4c4f6a82db275",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "b0cf36f645e1c7e73ad22c6625dd72f1ea2c810941c7d2f9076eceb9e7d52481",
+        "nonalnum": "aaff4d3969793877251372ec4bb36312130e661361590a2c585a0ecf7fd7f10c"
+      },
+      "standalone_driver": {
+        "text_bytes": 10736,
+        "peak_rss_kib": 1024,
+        "oracle_calls": 11075
+      }
+    },
+    "checked": {
+      "dso": "final.so",
+      "dso_sha256": "858db6bf7d4d809cce8c9aa0258645ea588b7e35e05e7e58bb57a79a56b665dd",
+      "compile_peak_rss_kib": 102508,
+      "symbol_bytes": {
+        "alnum": 796,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 986,
+        "nonalnum": 796
+      },
+      "text_section_bytes": 4608,
+      "symbol_text_sha256": {
+        "alnum": "b5d019fa47dca9ac1a8c5421a09238bd7bc7af63b96d0ee57ea4c4f6a82db275",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "b0cf36f645e1c7e73ad22c6625dd72f1ea2c810941c7d2f9076eceb9e7d52481",
+        "nonalnum": "aaff4d3969793877251372ec4bb36312130e661361590a2c585a0ecf7fd7f10c"
+      },
+      "standalone_driver": {
+        "text_bytes": 10736,
+        "peak_rss_kib": 1024,
+        "oracle_calls": 11075
+      }
+    },
+    "flags": {
+      "dso": "libLLVM.so.24.0",
+      "dso_sha256": "8d493d5963122c37b69181f58456c8a3ef882311b200c3dd03c362e504bfe41b",
+      "compile_peak_rss_kib": 102520,
+      "symbol_bytes": {
+        "alnum": 524,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 384,
+        "nonalnum": 364
+      },
+      "text_section_bytes": 3296,
+      "symbol_text_sha256": {
+        "alnum": "e80bb08406944e537b3ffd4be47175b28ed37f48c43e5f28585e537d4b4854b3",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "36bc51077e8ee46b48681b03dd049e4e1642e5cdd53240e16b726b70db0d987d",
+        "nonalnum": "4fef2ff2f66acc12a13d33001ccea355975b6849f39314d4b583f93fddde641b"
+      },
+      "standalone_driver": {
+        "text_bytes": 9424,
+        "peak_rss_kib": 1024,
+        "oracle_calls": 11075
+      }
+    }
+  },
+  "paired_driver": {
+    "text_bytes": 18832,
+    "peak_rss_kib": 1024,
+    "oracle_calls": 33225
+  },
+  "inputs": {
+    "diff.c": {
+      "bytes": 208833,
+      "sha256": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78"
+    }
+  },
+  "timings": [
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.160949188123617,
+      "median_95_interval": [
+        0.9243822340667569,
+        1.677089729728472
+      ],
+      "min_cpu_speedup": 0.8878937896632036,
+      "max_cpu_speedup": 2.1580483111950937
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.301219622009747,
+      "median_95_interval": [
+        10.149489362546818,
+        22.69455592346467
+      ],
+      "min_cpu_speedup": 7.165925720218051,
+      "max_cpu_speedup": 23.909958166760745
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.210798633692818,
+      "median_95_interval": [
+        8.537494064192224,
+        13.152896648959066
+      ],
+      "min_cpu_speedup": 5.5487643480980875,
+      "max_cpu_speedup": 15.462044466814676
+    }
+  ]
+}

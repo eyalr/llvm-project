@@ -1,0 +1,6175 @@
+{
+  "cpu": 6,
+  "march": "x86-64-v3",
+  "trials": 12,
+  "period_ms": 16,
+  "blame_only": false,
+  "git": {
+    "archive_sha256": "70130ac46c6d5e2f0fee99213b9dfe2ab9b47807863410e1a95d8bbce00fd76b",
+    "file_sha256": {
+      "blame.c": "8bcbbadf3cc02bb2725d71175d37e064e65e40a77bc09de2a2fa642a76eed7c3",
+      "apply.c": "739942489c44ed888bb3415a783b126b6835ac005b5048f71ee875f19d1f36aa",
+      "diff.c": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78",
+      "ctype.c": "ef2be0e95b607f509f1fc1cc6ed458bba0a2ae3f9cb94fcf799c3cd54b10a4d8",
+      "sane-ctype.h": "1ce24228b4ae191d12e330e90e71ed50d79e86074bd31fc109452917d5bb6e21"
+    }
+  },
+  "variants": {
+    "up": {
+      "dso": "upstream.so",
+      "dso_sha256": "09e63dbfde74d9d0ba3620c90cf2d5d9099148bd1301098bd0b0b68d0753e9b1",
+      "compile_peak_rss_kib": 102016,
+      "symbol_bytes": {
+        "alnum": 796,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 986,
+        "nonalnum": 796
+      },
+      "text_section_bytes": 4608,
+      "symbol_text_sha256": {
+        "alnum": "b5d019fa47dca9ac1a8c5421a09238bd7bc7af63b96d0ee57ea4c4f6a82db275",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "b0cf36f645e1c7e73ad22c6625dd72f1ea2c810941c7d2f9076eceb9e7d52481",
+        "nonalnum": "aaff4d3969793877251372ec4bb36312130e661361590a2c585a0ecf7fd7f10c"
+      }
+    },
+    "checked": {
+      "dso": "final.so",
+      "dso_sha256": "858db6bf7d4d809cce8c9aa0258645ea588b7e35e05e7e58bb57a79a56b665dd",
+      "compile_peak_rss_kib": 102488,
+      "symbol_bytes": {
+        "alnum": 796,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 986,
+        "nonalnum": 796
+      },
+      "text_section_bytes": 4608,
+      "symbol_text_sha256": {
+        "alnum": "b5d019fa47dca9ac1a8c5421a09238bd7bc7af63b96d0ee57ea4c4f6a82db275",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "b0cf36f645e1c7e73ad22c6625dd72f1ea2c810941c7d2f9076eceb9e7d52481",
+        "nonalnum": "aaff4d3969793877251372ec4bb36312130e661361590a2c585a0ecf7fd7f10c"
+      }
+    },
+    "flags": {
+      "dso": "libLLVM.so.24.0",
+      "dso_sha256": "8d493d5963122c37b69181f58456c8a3ef882311b200c3dd03c362e504bfe41b",
+      "compile_peak_rss_kib": 103172,
+      "symbol_bytes": {
+        "alnum": 524,
+        "blame": 1024,
+        "count": 674,
+        "digit": 304,
+        "filter": 384,
+        "nonalnum": 364
+      },
+      "text_section_bytes": 3296,
+      "symbol_text_sha256": {
+        "alnum": "e80bb08406944e537b3ffd4be47175b28ed37f48c43e5f28585e537d4b4854b3",
+        "blame": "075a1a381851ea140afa8582bbc70e38f3ed9e96fcd4784ec44b9a1bd437837a",
+        "count": "dde40e788abae656be3eb999642f92084d82e1a0490c2c41034fcb5b48267064",
+        "digit": "77c73eb2a31c306ce1952f6704e2ced6bea0b284da7de6dcc4084f35b7ba3766",
+        "filter": "36bc51077e8ee46b48681b03dd049e4e1642e5cdd53240e16b726b70db0d987d",
+        "nonalnum": "4fef2ff2f66acc12a13d33001ccea355975b6849f39314d4b583f93fddde641b"
+      }
+    }
+  },
+  "driver_peak_rss_kib": 13588,
+  "correctness": "oracle_calls=259242",
+  "inputs": {
+    "git-t4100-apply3.patch": {
+      "bytes": 13093,
+      "sha256": "913b0d81b313aebae33816a46c7a82401537f6ab393766edd2f0cc5da4e474bf"
+    },
+    "git-t4100-apply1.patch": {
+      "bytes": 5654,
+      "sha256": "612e7ae9ded1ff091737e1763c547a419a6297a7d96acb7a11daf2f2b543f0e9"
+    },
+    "git-t4100-apply2.patch": {
+      "bytes": 1935,
+      "sha256": "1dd72f02e8e93c6f842c77d55d3f0539077989439cc147b6dfcf1b0da9c0cd50"
+    },
+    "twitter.json": {
+      "bytes": 631515,
+      "sha256": "30721e496a8d73cfc50658923c34eb2c0fbe15ee6835005e43ee624d8dedf200"
+    },
+    "citm_catalog.json": {
+      "bytes": 1727204,
+      "sha256": "a73e7a883f6ea8de113dff59702975e60119b4b58d451d518a929f31c92e2059"
+    },
+    "git-ws.c": {
+      "bytes": 9700,
+      "sha256": "424807c8c8e1647e4dcad5bed772165750ed198479a4927a7d4fbeb193891419"
+    },
+    "blame.c": {
+      "bytes": 86296,
+      "sha256": "8bcbbadf3cc02bb2725d71175d37e064e65e40a77bc09de2a2fa642a76eed7c3"
+    },
+    "apply.c": {
+      "bytes": 137839,
+      "sha256": "739942489c44ed888bb3415a783b126b6835ac005b5048f71ee875f19d1f36aa"
+    },
+    "diff.c": {
+      "bytes": 208833,
+      "sha256": "f278bc2ed29d8fa5f4aac9e05e9e4f00010784dee84c123ec29abb502b9c0d78"
+    }
+  },
+  "timings": [
+    {
+      "dataset": "git-t4100-apply3.patch:lines",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 567,
+      "median_cpu_speedup": 1.0605532151523411,
+      "median_95_interval": [
+        0.9474406524220382,
+        1.6906624029688857
+      ],
+      "min_cpu_speedup": 0.9362380405516998,
+      "max_cpu_speedup": 3.336419895100011
+    },
+    {
+      "dataset": "git-t4100-apply3.patch:lines",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 567,
+      "median_cpu_speedup": 1.0289720776153863,
+      "median_95_interval": [
+        0.9425117744204539,
+        1.2585182121192016
+      ],
+      "min_cpu_speedup": 0.7698591789400961,
+      "max_cpu_speedup": 3.123416125061508
+    },
+    {
+      "dataset": "git-t4100-apply3.patch:lines",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 567,
+      "median_cpu_speedup": 0.9771006763254921,
+      "median_95_interval": [
+        0.914603353899225,
+        1.0569994191565744
+      ],
+      "min_cpu_speedup": 0.48605091022860425,
+      "max_cpu_speedup": 1.2703663599902308
+    },
+    {
+      "dataset": "git-t4100-apply3.patch:tiny_lines",
+      "bytes": 567,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 174,
+      "median_cpu_speedup": 0.9841249337319786,
+      "median_95_interval": [
+        0.9544748908750139,
+        1.070669701460255
+      ],
+      "min_cpu_speedup": 0.8460826438397907,
+      "max_cpu_speedup": 4.063371435338944
+    },
+    {
+      "dataset": "git-t4100-apply3.patch:tiny_lines",
+      "bytes": 567,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 174,
+      "median_cpu_speedup": 1.096231665338756,
+      "median_95_interval": [
+        0.9900961926329866,
+        1.1873556606728668
+      ],
+      "min_cpu_speedup": 0.8091425718185777,
+      "max_cpu_speedup": 1.5733660440039867
+    },
+    {
+      "dataset": "git-t4100-apply3.patch:tiny_lines",
+      "bytes": 567,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 174,
+      "median_cpu_speedup": 1.1116265901436182,
+      "median_95_interval": [
+        1.0254108796896355,
+        1.2192800787950493
+      ],
+      "min_cpu_speedup": 0.24441421159355473,
+      "max_cpu_speedup": 1.4695158010524803
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.014174527725937,
+      "median_95_interval": [
+        0.6163186470637704,
+        1.3551496924920339
+      ],
+      "min_cpu_speedup": 0.18434031938280634,
+      "max_cpu_speedup": 2.0214377664005485
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.734500620252362,
+      "median_95_interval": [
+        6.493325694399334,
+        16.68557932935135
+      ],
+      "min_cpu_speedup": 0.7535521051716088,
+      "max_cpu_speedup": 29.23800749058392
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.725830902316261,
+      "median_95_interval": [
+        8.68628124820243,
+        14.577259608622043
+      ],
+      "min_cpu_speedup": 1.4933695562615008,
+      "max_cpu_speedup": 21.724109744453408
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9685933666422348,
+      "median_95_interval": [
+        0.7337461998529616,
+        1.440680689922773
+      ],
+      "min_cpu_speedup": 0.5050074507056551,
+      "max_cpu_speedup": 1.5535787607295495
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.056835925877497,
+      "median_95_interval": [
+        8.638545178344927,
+        19.212072647574736
+      ],
+      "min_cpu_speedup": 2.0877982621242372,
+      "max_cpu_speedup": 20.868233377739852
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 14.653202443757875,
+      "median_95_interval": [
+        8.630450520376597,
+        18.98481700052642
+      ],
+      "min_cpu_speedup": 1.3438638033026544,
+      "max_cpu_speedup": 21.551244085062873
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.075731989504577,
+      "median_95_interval": [
+        0.9419195093399698,
+        1.3094410392001394
+      ],
+      "min_cpu_speedup": 0.8205901451160946,
+      "max_cpu_speedup": 3.138073926771083
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0487881841308377,
+      "median_95_interval": [
+        1.0128861050380118,
+        1.778845464181505
+      ],
+      "min_cpu_speedup": 0.5204507094454155,
+      "max_cpu_speedup": 5.719043443060137
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.059607710964922,
+      "median_95_interval": [
+        0.9376672407459035,
+        1.3584769462152317
+      ],
+      "min_cpu_speedup": 0.46405601772319693,
+      "max_cpu_speedup": 2.7739602304242057
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0824188987150798,
+      "median_95_interval": [
+        0.9078648196458083,
+        1.9386614744343589
+      ],
+      "min_cpu_speedup": 0.4715760931909046,
+      "max_cpu_speedup": 2.7033393753830337
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 17.123034337454865,
+      "median_95_interval": [
+        3.3855543335335936,
+        24.05611357150265
+      ],
+      "min_cpu_speedup": 1.5801342075186102,
+      "max_cpu_speedup": 27.921169944127413
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 21.295691216929853,
+      "median_95_interval": [
+        1.2811276821969326,
+        24.953403654615325
+      ],
+      "min_cpu_speedup": 1.1121240638292849,
+      "max_cpu_speedup": 31.309244718734192
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.025218074184075,
+      "median_95_interval": [
+        0.8636662285804093,
+        1.189384170996194
+      ],
+      "min_cpu_speedup": 0.841492894702767,
+      "max_cpu_speedup": 1.3135989666050656
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0465770007152315,
+      "median_95_interval": [
+        0.9651819832259706,
+        1.805618863260023
+      ],
+      "min_cpu_speedup": 0.3849384322521576,
+      "max_cpu_speedup": 2.53830683468345
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0711211365084035,
+      "median_95_interval": [
+        0.8947076557463928,
+        1.8888142490491358
+      ],
+      "min_cpu_speedup": 0.411908449501603,
+      "max_cpu_speedup": 2.120705006680238
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.944281252916175,
+      "median_95_interval": [
+        0.8217813776685962,
+        1.1061818680319204
+      ],
+      "min_cpu_speedup": 0.6574230379570417,
+      "max_cpu_speedup": 1.1100118003098585
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9389511939832358,
+      "median_95_interval": [
+        0.8480875798571373,
+        1.0417017664215575
+      ],
+      "min_cpu_speedup": 0.7796703781524892,
+      "max_cpu_speedup": 1.525057676082295
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 13093,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0455408275474491,
+      "median_95_interval": [
+        0.8542904529139866,
+        1.1859492794401214
+      ],
+      "min_cpu_speedup": 0.8310659889164405,
+      "max_cpu_speedup": 1.5806735904399933
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9469648211934534,
+      "median_95_interval": [
+        0.80844874200324,
+        1.1126730826707532
+      ],
+      "min_cpu_speedup": 0.6296921839753176,
+      "max_cpu_speedup": 1.5546969332687757
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9608521304660644,
+      "median_95_interval": [
+        0.6837455030787846,
+        1.1713319264243987
+      ],
+      "min_cpu_speedup": 0.27362783580229033,
+      "max_cpu_speedup": 2.6095230855263636
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9989197973216465,
+      "median_95_interval": [
+        0.811107773465901,
+        1.1948565723845173
+      ],
+      "min_cpu_speedup": 0.26769274587519243,
+      "max_cpu_speedup": 3.187491734155874
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9701342475913357,
+      "median_95_interval": [
+        0.8201185155729438,
+        1.0778204261659372
+      ],
+      "min_cpu_speedup": 0.7122224930887083,
+      "max_cpu_speedup": 1.1899789494296764
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9512968633172851,
+      "median_95_interval": [
+        0.8260081486157056,
+        1.0474988069373454
+      ],
+      "min_cpu_speedup": 0.7677034653178144,
+      "max_cpu_speedup": 1.05820835639349
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9844905554364471,
+      "median_95_interval": [
+        0.8952103896715723,
+        1.0935104440706718
+      ],
+      "min_cpu_speedup": 0.8655881362120826,
+      "max_cpu_speedup": 1.2646085486223355
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0544272981725848,
+      "median_95_interval": [
+        0.8865882523285251,
+        1.1731197519242358
+      ],
+      "min_cpu_speedup": 0.5484442500473586,
+      "max_cpu_speedup": 1.3619338060937785
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9916825784154257,
+      "median_95_interval": [
+        0.8997939114911907,
+        1.149393962468214
+      ],
+      "min_cpu_speedup": 0.36210235820541903,
+      "max_cpu_speedup": 1.2352483047585183
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0209868092973684,
+      "median_95_interval": [
+        0.7378646395571093,
+        1.0878140035276402
+      ],
+      "min_cpu_speedup": 0.660235490068774,
+      "max_cpu_speedup": 1.2697842497055007
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0359253236756643,
+      "median_95_interval": [
+        0.8778952680430109,
+        1.0734440094934943
+      ],
+      "min_cpu_speedup": 0.7312224165902266,
+      "max_cpu_speedup": 1.1545140242598935
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1320970543796962,
+      "median_95_interval": [
+        1.0866169871344362,
+        1.1943781578168784
+      ],
+      "min_cpu_speedup": 0.8560165011206133,
+      "max_cpu_speedup": 1.2687323129199481
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.094575220573907,
+      "median_95_interval": [
+        1.0536765387606302,
+        1.2377524138576397
+      ],
+      "min_cpu_speedup": 0.865843697934829,
+      "max_cpu_speedup": 1.5627853625514714
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0052382768833865,
+      "median_95_interval": [
+        0.9064992227135855,
+        1.097945906621223
+      ],
+      "min_cpu_speedup": 0.8844021082108493,
+      "max_cpu_speedup": 1.3157092483308546
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0455298701644615,
+      "median_95_interval": [
+        0.9417845870164487,
+        1.1420821620234687
+      ],
+      "min_cpu_speedup": 0.8420575462265136,
+      "max_cpu_speedup": 1.4861734136516642
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0452671599413508,
+      "median_95_interval": [
+        0.9197459558392321,
+        1.096898721112631
+      ],
+      "min_cpu_speedup": 0.8391281015470993,
+      "max_cpu_speedup": 1.1952228046582687
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9866992774517007,
+      "median_95_interval": [
+        0.8999875782302587,
+        1.2769926794761817
+      ],
+      "min_cpu_speedup": 0.8733299201032874,
+      "max_cpu_speedup": 12.52264026857649
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9552512397430558,
+      "median_95_interval": [
+        0.902513498256814,
+        1.0973957064318072
+      ],
+      "min_cpu_speedup": 0.24694124369540774,
+      "max_cpu_speedup": 8.208553667335895
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 2,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9820374433987329,
+      "median_95_interval": [
+        0.9406709746642393,
+        1.0181160047867976
+      ],
+      "min_cpu_speedup": 0.1933771803583888,
+      "max_cpu_speedup": 1.1188500818402514
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.055823770254462,
+      "median_95_interval": [
+        0.9549909297143584,
+        1.2023918792262005
+      ],
+      "min_cpu_speedup": 0.854454451908388,
+      "max_cpu_speedup": 2.1348580321201562
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9929352044803913,
+      "median_95_interval": [
+        0.858571562815156,
+        1.4162168447224228
+      ],
+      "min_cpu_speedup": 0.6854084483446795,
+      "max_cpu_speedup": 1.639008271409469
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9250388211930489,
+      "median_95_interval": [
+        0.8188095335281157,
+        1.0619690669411983
+      ],
+      "min_cpu_speedup": 0.6792270431179591,
+      "max_cpu_speedup": 1.3577789760285148
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.022633645481082,
+      "median_95_interval": [
+        0.8151806229048661,
+        1.1927178606388538
+      ],
+      "min_cpu_speedup": 0.6856266402043031,
+      "max_cpu_speedup": 1.4783836922354188
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8427397250909227,
+      "median_95_interval": [
+        0.7218309587093584,
+        1.0347030438953344
+      ],
+      "min_cpu_speedup": 0.6975150725827174,
+      "max_cpu_speedup": 1.5160504469279608
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8540483490271539,
+      "median_95_interval": [
+        0.7465353913841374,
+        1.0254783348127896
+      ],
+      "min_cpu_speedup": 0.5852996867824001,
+      "max_cpu_speedup": 1.5091348311480626
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9302566207002464,
+      "median_95_interval": [
+        0.8495277517034083,
+        1.6996050447979516
+      ],
+      "min_cpu_speedup": 0.6874963781579668,
+      "max_cpu_speedup": 4.522459196943071
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8659114726991828,
+      "median_95_interval": [
+        0.6821369438016283,
+        1.031510191173501
+      ],
+      "min_cpu_speedup": 0.3892156932720221,
+      "max_cpu_speedup": 2.1460807615666
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8958165960045799,
+      "median_95_interval": [
+        0.6302634854024053,
+        1.1926719130951249
+      ],
+      "min_cpu_speedup": 0.186404119263329,
+      "max_cpu_speedup": 1.7937627826304172
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0608989810587888,
+      "median_95_interval": [
+        0.42108974810737426,
+        1.471424446452051
+      ],
+      "min_cpu_speedup": 0.0849140931874718,
+      "max_cpu_speedup": 1.9050657124499912
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1415949296537171,
+      "median_95_interval": [
+        0.8642731636627117,
+        1.5730564817189592
+      ],
+      "min_cpu_speedup": 0.7261567194995965,
+      "max_cpu_speedup": 2.2291998322201154
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.092203011326792,
+      "median_95_interval": [
+        0.8166020952212292,
+        2.103661914682772
+      ],
+      "min_cpu_speedup": 0.6094904447060955,
+      "max_cpu_speedup": 15.040227795651264
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0289775029708108,
+      "median_95_interval": [
+        0.8428795667193434,
+        1.880779906507042
+      ],
+      "min_cpu_speedup": 0.5992753679213919,
+      "max_cpu_speedup": 2.943846033976747
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.027788118590678,
+      "median_95_interval": [
+        0.8711348797149595,
+        2.1625045749595326
+      ],
+      "min_cpu_speedup": 0.6779876279843267,
+      "max_cpu_speedup": 7.1498039649354945
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.109180936933101,
+      "median_95_interval": [
+        0.9684165527411296,
+        1.453647065015407
+      ],
+      "min_cpu_speedup": 0.28887750113819693,
+      "max_cpu_speedup": 2.4287289085146395
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0092664558583075,
+      "median_95_interval": [
+        0.7565762810956804,
+        1.1047796167838864
+      ],
+      "min_cpu_speedup": 0.22237929158590314,
+      "max_cpu_speedup": 1.1590319437038124
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0493068997049897,
+      "median_95_interval": [
+        0.8151417191279451,
+        1.1637774658857607
+      ],
+      "min_cpu_speedup": 0.4051441262408433,
+      "max_cpu_speedup": 1.7624964582414286
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 4,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1218228562386803,
+      "median_95_interval": [
+        0.9505677736971425,
+        1.2836559691041924
+      ],
+      "min_cpu_speedup": 0.7378319682443967,
+      "max_cpu_speedup": 1.8218608547205473
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8696615547730402,
+      "median_95_interval": [
+        0.13609455083023667,
+        1.0463148342309871
+      ],
+      "min_cpu_speedup": 0.09097398588526033,
+      "max_cpu_speedup": 5.425642252390024
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8665193683284846,
+      "median_95_interval": [
+        0.24268551188137388,
+        2.057656424345282
+      ],
+      "min_cpu_speedup": 0.0757334673254613,
+      "max_cpu_speedup": 11.385746043555624
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 4.124461791362897,
+      "median_95_interval": [
+        0.20043938320353186,
+        11.996483792628155
+      ],
+      "min_cpu_speedup": 0.04472936116907996,
+      "max_cpu_speedup": 12.336238449074381
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.7572831468910728,
+      "median_95_interval": [
+        0.40087321528990283,
+        0.9107452052822856
+      ],
+      "min_cpu_speedup": 0.19681191338779858,
+      "max_cpu_speedup": 1.4748979127242718
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.6217875136739481,
+      "median_95_interval": [
+        0.2989849789230938,
+        0.9608053872949855
+      ],
+      "min_cpu_speedup": 0.22329055229531972,
+      "max_cpu_speedup": 1.2370028185749777
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0413084386433469,
+      "median_95_interval": [
+        0.5624657716013389,
+        1.502796079285338
+      ],
+      "min_cpu_speedup": 0.20412003011716506,
+      "max_cpu_speedup": 4.425138305684294
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9266621647346274,
+      "median_95_interval": [
+        0.7502541713514479,
+        1.3014518273258584
+      ],
+      "min_cpu_speedup": 0.2642096775484537,
+      "max_cpu_speedup": 1.5868800176605211
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8947852372828045,
+      "median_95_interval": [
+        0.7157417104101806,
+        1.5493509422951859
+      ],
+      "min_cpu_speedup": 0.26374091721071274,
+      "max_cpu_speedup": 1.8614697739713786
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0016636685486404,
+      "median_95_interval": [
+        0.7945731948399909,
+        1.2190011274938135
+      ],
+      "min_cpu_speedup": 0.3876429445378151,
+      "max_cpu_speedup": 2.0320461025462335
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0304006190518318,
+      "median_95_interval": [
+        0.9104339374132794,
+        1.6377891197142536
+      ],
+      "min_cpu_speedup": 0.20218596997057642,
+      "max_cpu_speedup": 4.629661661625401
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.092910465169219,
+      "median_95_interval": [
+        0.8704177760512202,
+        3.965316237725136
+      ],
+      "min_cpu_speedup": 0.06718983119677498,
+      "max_cpu_speedup": 4.90657953336352
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0936192503825037,
+      "median_95_interval": [
+        0.7488205476979963,
+        2.20636735652889
+      ],
+      "min_cpu_speedup": 0.06512643989961533,
+      "max_cpu_speedup": 5.39514904350227
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9351984411657457,
+      "median_95_interval": [
+        0.4954552916538625,
+        1.0498327615108647
+      ],
+      "min_cpu_speedup": 0.37918199358444293,
+      "max_cpu_speedup": 1.6714381681930643
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9614872227541595,
+      "median_95_interval": [
+        0.8639218184330657,
+        1.8591696661381585
+      ],
+      "min_cpu_speedup": 0.5509737217649517,
+      "max_cpu_speedup": 1.9902153351133314
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0693990581832264,
+      "median_95_interval": [
+        0.8951307486674688,
+        2.0058876133972334
+      ],
+      "min_cpu_speedup": 0.7145054546246988,
+      "max_cpu_speedup": 4.016942332919407
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9874446943404429,
+      "median_95_interval": [
+        0.924693446279012,
+        1.126949304378968
+      ],
+      "min_cpu_speedup": 0.7923410628855544,
+      "max_cpu_speedup": 7.663405150292444
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.005212252265824,
+      "median_95_interval": [
+        0.7718222776984277,
+        1.0716230260308572
+      ],
+      "min_cpu_speedup": 0.39385162960378783,
+      "max_cpu_speedup": 7.607890348234396
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 15,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9660510855271578,
+      "median_95_interval": [
+        0.8403673228381426,
+        1.0859684788098303
+      ],
+      "min_cpu_speedup": 0.3517704384551393,
+      "max_cpu_speedup": 1.3544483167852268
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0038737058023772,
+      "median_95_interval": [
+        0.908780066773738,
+        1.2265885398021708
+      ],
+      "min_cpu_speedup": 0.7387858695078523,
+      "max_cpu_speedup": 2.1852536450080016
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.8656420684897246,
+      "median_95_interval": [
+        1.6914554119092118,
+        1.9481559108179902
+      ],
+      "min_cpu_speedup": 1.4605899132296727,
+      "max_cpu_speedup": 2.583127785635816
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.8080681672462395,
+      "median_95_interval": [
+        1.4329097868178162,
+        2.049971747743185
+      ],
+      "min_cpu_speedup": 1.182072292402632,
+      "max_cpu_speedup": 2.595717210089378
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9928787821019798,
+      "median_95_interval": [
+        0.84366729555834,
+        2.373218670122385
+      ],
+      "min_cpu_speedup": 0.3876473936036571,
+      "max_cpu_speedup": 2.410427576615123
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.9985754850455733,
+      "median_95_interval": [
+        1.5870718847523022,
+        4.397031838834739
+      ],
+      "min_cpu_speedup": 1.3901341457599976,
+      "max_cpu_speedup": 5.178821459423078
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.8756371895011288,
+      "median_95_interval": [
+        1.6061902864933586,
+        3.5860789178459296
+      ],
+      "min_cpu_speedup": 0.8512111530849586,
+      "max_cpu_speedup": 5.190965652839828
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8014711863728137,
+      "median_95_interval": [
+        0.5354052262743845,
+        1.5579288939420102
+      ],
+      "min_cpu_speedup": 0.2678739855972129,
+      "max_cpu_speedup": 8.747568416957334
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8504840196091596,
+      "median_95_interval": [
+        0.4439865105422643,
+        2.2942427316356446
+      ],
+      "min_cpu_speedup": 0.1160817339536299,
+      "max_cpu_speedup": 5.2610946441371045
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8282614715427781,
+      "median_95_interval": [
+        0.3309150889006046,
+        3.336061912225705
+      ],
+      "min_cpu_speedup": 0.12773322674358567,
+      "max_cpu_speedup": 7.08574635796748
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8508257783673447,
+      "median_95_interval": [
+        0.08762229508297417,
+        1.113120939115272
+      ],
+      "min_cpu_speedup": 0.03891568003832785,
+      "max_cpu_speedup": 8.541102779809803
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.801609149751539,
+      "median_95_interval": [
+        0.15708613964944185,
+        3.0596009082469267
+      ],
+      "min_cpu_speedup": 0.08484984957722283,
+      "max_cpu_speedup": 4.933570039980927
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.5566514189826077,
+      "median_95_interval": [
+        0.6997454588215397,
+        12.771724662483361
+      ],
+      "min_cpu_speedup": 0.09558519457727967,
+      "max_cpu_speedup": 39.399607624959735
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1259407947832911,
+      "median_95_interval": [
+        1.0070126596359634,
+        3.0150237861689817
+      ],
+      "min_cpu_speedup": 0.2756551701518821,
+      "max_cpu_speedup": 6.752622397792248
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.141516643856512,
+      "median_95_interval": [
+        0.9343511584013139,
+        4.120633595762018
+      ],
+      "min_cpu_speedup": 0.29207181654008213,
+      "max_cpu_speedup": 6.816081360153623
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.6678023193886782,
+      "median_95_interval": [
+        0.583693423597679,
+        3.224320022202536
+      ],
+      "min_cpu_speedup": 0.23909894098593149,
+      "max_cpu_speedup": 4.085971123319326
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9744888205355888,
+      "median_95_interval": [
+        0.49692149477127423,
+        1.0197015037533448
+      ],
+      "min_cpu_speedup": 0.16941646163679763,
+      "max_cpu_speedup": 1.2782995148828167
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9772221198875295,
+      "median_95_interval": [
+        0.5379493965517425,
+        2.699566875368002
+      ],
+      "min_cpu_speedup": 0.1850909705308332,
+      "max_cpu_speedup": 4.513001665197172
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 16,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.2353568795360703,
+      "median_95_interval": [
+        0.923310047623089,
+        2.904196830220157
+      ],
+      "min_cpu_speedup": 0.19345961675198078,
+      "max_cpu_speedup": 3.530472798161771
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9865112060700183,
+      "median_95_interval": [
+        0.7463048342097308,
+        1.263722576490081
+      ],
+      "min_cpu_speedup": 0.6271151829456372,
+      "max_cpu_speedup": 1.530638122770899
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.6413505166225164,
+      "median_95_interval": [
+        1.3291396093879886,
+        2.64346745272381
+      ],
+      "min_cpu_speedup": 0.8523768068055714,
+      "max_cpu_speedup": 3.3571015535598447
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.796062715909334,
+      "median_95_interval": [
+        1.1660569976355344,
+        2.744523998771324
+      ],
+      "min_cpu_speedup": 1.142129553144542,
+      "max_cpu_speedup": 2.9734935828489073
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.187217385708656,
+      "median_95_interval": [
+        0.9243372701209236,
+        1.3753158448288025
+      ],
+      "min_cpu_speedup": 0.3939276098833829,
+      "max_cpu_speedup": 3.6026128115567118
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.8606093720065868,
+      "median_95_interval": [
+        1.6434311030897297,
+        2.044291309422939
+      ],
+      "min_cpu_speedup": 1.2622014305815916,
+      "max_cpu_speedup": 3.1086069596151464
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.7454496731124816,
+      "median_95_interval": [
+        1.3759119566055504,
+        2.2602858618284163
+      ],
+      "min_cpu_speedup": 0.5666629935904821,
+      "max_cpu_speedup": 3.2041456321257855
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0915140312890832,
+      "median_95_interval": [
+        0.7448222227948055,
+        1.887362579421194
+      ],
+      "min_cpu_speedup": 0.3771923544407583,
+      "max_cpu_speedup": 3.2268939844657916
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.4534283773997179,
+      "median_95_interval": [
+        0.9402096296274288,
+        1.7497403049629197
+      ],
+      "min_cpu_speedup": 0.7400032760131221,
+      "max_cpu_speedup": 6.28096646340742
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1960399884898432,
+      "median_95_interval": [
+        0.8675510080951361,
+        1.961872416821075
+      ],
+      "min_cpu_speedup": 0.6400217133519049,
+      "max_cpu_speedup": 10.500599186042738
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.043853091413815,
+      "median_95_interval": [
+        0.7078124081635246,
+        1.219101042293774
+      ],
+      "min_cpu_speedup": 0.32839495781947126,
+      "max_cpu_speedup": 2.996666920114635
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.7197857855964873,
+      "median_95_interval": [
+        2.1383328132585593,
+        3.687031721190165
+      ],
+      "min_cpu_speedup": 1.3801978317120305,
+      "max_cpu_speedup": 7.733532740634202
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.9149273593446283,
+      "median_95_interval": [
+        1.9981884430395673,
+        4.202859388817923
+      ],
+      "min_cpu_speedup": 1.4700908704299411,
+      "max_cpu_speedup": 9.340890717278754
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1481662680145057,
+      "median_95_interval": [
+        0.9049660911739817,
+        1.5789297196523329
+      ],
+      "min_cpu_speedup": 0.2630229576649309,
+      "max_cpu_speedup": 2.888415266748074
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.3311926514055257,
+      "median_95_interval": [
+        0.7690241081754292,
+        2.0381637369953864
+      ],
+      "min_cpu_speedup": 0.38534727245239786,
+      "max_cpu_speedup": 3.687060290767552
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.175052789319762,
+      "median_95_interval": [
+        0.7178439154201058,
+        2.10889566427352
+      ],
+      "min_cpu_speedup": 0.3145601037975975,
+      "max_cpu_speedup": 2.2793064226841193
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.7865387452985426,
+      "median_95_interval": [
+        0.5250658377958732,
+        1.0940614371814394
+      ],
+      "min_cpu_speedup": 0.45250755205112525,
+      "max_cpu_speedup": 1.1822152154235195
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9885812368830833,
+      "median_95_interval": [
+        0.4656829245041694,
+        1.0593422900355407
+      ],
+      "min_cpu_speedup": 0.23288031771085096,
+      "max_cpu_speedup": 2.7650161953777905
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 17,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.254115273278972,
+      "median_95_interval": [
+        0.7257715135946294,
+        2.0230535499759217
+      ],
+      "min_cpu_speedup": 0.3964369150660743,
+      "max_cpu_speedup": 2.3388433504361936
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9872000488165606,
+      "median_95_interval": [
+        0.944637041977327,
+        1.0297787911369216
+      ],
+      "min_cpu_speedup": 0.6042355530874639,
+      "max_cpu_speedup": 1.853893104320044
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1239045932323626,
+      "median_95_interval": [
+        1.1041005006549214,
+        1.2186392848859446
+      ],
+      "min_cpu_speedup": 1.0037496861818929,
+      "max_cpu_speedup": 2.4386487551923364
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1586895905460404,
+      "median_95_interval": [
+        1.081702588087791,
+        1.3154203710611267
+      ],
+      "min_cpu_speedup": 1.0129378259590338,
+      "max_cpu_speedup": 3.5141187303667327
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.00754133034101,
+      "median_95_interval": [
+        0.9370749717671868,
+        1.0526991050957863
+      ],
+      "min_cpu_speedup": 0.7819234429321779,
+      "max_cpu_speedup": 1.1407569698012467
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.13432969395879,
+      "median_95_interval": [
+        1.0972308811929399,
+        1.1545449297862274
+      ],
+      "min_cpu_speedup": 0.9816466043288453,
+      "max_cpu_speedup": 1.2269211947378058
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1526623221619652,
+      "median_95_interval": [
+        1.012086676084375,
+        1.2021741350155277
+      ],
+      "min_cpu_speedup": 0.9566899712565209,
+      "max_cpu_speedup": 1.4625452592093615
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8994364509287578,
+      "median_95_interval": [
+        0.7525066378822013,
+        1.46419542474472
+      ],
+      "min_cpu_speedup": 0.6255200198316571,
+      "max_cpu_speedup": 2.1972261284808665
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0507538316074418,
+      "median_95_interval": [
+        0.9573681870313446,
+        1.569151412440215
+      ],
+      "min_cpu_speedup": 0.6162754063493773,
+      "max_cpu_speedup": 6.015401773565294
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.179249492678625,
+      "median_95_interval": [
+        0.8452617441675352,
+        1.418767081608676
+      ],
+      "min_cpu_speedup": 0.39381012467857907,
+      "max_cpu_speedup": 6.785158107021772
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9814658209690295,
+      "median_95_interval": [
+        0.8900370569297412,
+        1.0349064271756185
+      ],
+      "min_cpu_speedup": 0.731269642436,
+      "max_cpu_speedup": 1.3621179881349168
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.5217121420797934,
+      "median_95_interval": [
+        1.079744646119165,
+        1.6624066517263414
+      ],
+      "min_cpu_speedup": 0.5772855983114853,
+      "max_cpu_speedup": 2.7497322247427416
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.49161562600707,
+      "median_95_interval": [
+        1.0433258676979285,
+        1.8994917280835875
+      ],
+      "min_cpu_speedup": 0.5631885227225221,
+      "max_cpu_speedup": 2.1001008288503695
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0175240367525769,
+      "median_95_interval": [
+        0.8174683655832697,
+        1.1431978526773707
+      ],
+      "min_cpu_speedup": 0.5858179991714236,
+      "max_cpu_speedup": 2.6950766012453156
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.028418772536369,
+      "median_95_interval": [
+        0.9286355755809511,
+        1.130395373550656
+      ],
+      "min_cpu_speedup": 0.11140798687771455,
+      "max_cpu_speedup": 1.5733894245208555
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9507240997773492,
+      "median_95_interval": [
+        0.5838013746228359,
+        1.0613891069655772
+      ],
+      "min_cpu_speedup": 0.13628415675537991,
+      "max_cpu_speedup": 1.7410664359858057
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9362247996877127,
+      "median_95_interval": [
+        0.7692366342137608,
+        1.012090619379098
+      ],
+      "min_cpu_speedup": 0.6962355664196486,
+      "max_cpu_speedup": 1.4730752282842945
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9548850024070552,
+      "median_95_interval": [
+        0.7984124806884304,
+        1.0288102881608596
+      ],
+      "min_cpu_speedup": 0.48399853027221024,
+      "max_cpu_speedup": 1.6599500741168824
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 31,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0552797345506524,
+      "median_95_interval": [
+        0.8481023171343919,
+        1.1268603546135543
+      ],
+      "min_cpu_speedup": 0.6217636619342377,
+      "max_cpu_speedup": 1.3374431773031843
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9459836830499193,
+      "median_95_interval": [
+        0.8450429822769467,
+        1.0169922201355734
+      ],
+      "min_cpu_speedup": 0.4143569801398199,
+      "max_cpu_speedup": 1.9712566794954418
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.935300695032514,
+      "median_95_interval": [
+        1.6895766342437413,
+        2.2314857338610605
+      ],
+      "min_cpu_speedup": 0.9169478716595104,
+      "max_cpu_speedup": 8.370454144094694
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.0096362276165167,
+      "median_95_interval": [
+        1.8951269245037614,
+        2.2129417763159123
+      ],
+      "min_cpu_speedup": 1.4321374180247195,
+      "max_cpu_speedup": 4.246252774264373
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9768397955017873,
+      "median_95_interval": [
+        0.7436878886093783,
+        3.3372858967569083
+      ],
+      "min_cpu_speedup": 0.4068793725332246,
+      "max_cpu_speedup": 6.606938952477043
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 4.069945377577216,
+      "median_95_interval": [
+        1.8977763588628396,
+        9.46945176779746
+      ],
+      "min_cpu_speedup": 1.3226538316468537,
+      "max_cpu_speedup": 15.550707975135948
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 4.7682568918857235,
+      "median_95_interval": [
+        0.9993129438389303,
+        6.180087264366615
+      ],
+      "min_cpu_speedup": 0.3492657732590723,
+      "max_cpu_speedup": 23.273364065720028
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8280667564360097,
+      "median_95_interval": [
+        0.11902368911203173,
+        2.027167185894412
+      ],
+      "min_cpu_speedup": 0.04777492301095849,
+      "max_cpu_speedup": 7.065919033584013
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8705377558449833,
+      "median_95_interval": [
+        0.2693141814543287,
+        1.2576082842809635
+      ],
+      "min_cpu_speedup": 0.12290307578750656,
+      "max_cpu_speedup": 9.90000820373387
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.75063196372265,
+      "median_95_interval": [
+        0.2638202750360657,
+        8.294770855376445
+      ],
+      "min_cpu_speedup": 0.12150576630158845,
+      "max_cpu_speedup": 22.064950788754153
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8262725382588358,
+      "median_95_interval": [
+        0.3531451929347136,
+        2.4468912948049444
+      ],
+      "min_cpu_speedup": 0.2873923719723692,
+      "max_cpu_speedup": 6.95159733826222
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 6.382184325705016,
+      "median_95_interval": [
+        1.0949033584191104,
+        25.26095043100798
+      ],
+      "min_cpu_speedup": 0.7530634251046997,
+      "max_cpu_speedup": 37.4624387409927
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 6.9608632964876485,
+      "median_95_interval": [
+        2.620331987019828,
+        12.946378325029846
+      ],
+      "min_cpu_speedup": 2.0697663360148906,
+      "max_cpu_speedup": 18.927356392853085
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9290547213712588,
+      "median_95_interval": [
+        0.4834307104434204,
+        1.5059915505787382
+      ],
+      "min_cpu_speedup": 0.11462192584185406,
+      "max_cpu_speedup": 2.1887149554703487
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.795991885005709,
+      "median_95_interval": [
+        0.6736071540457275,
+        2.2012740958063146
+      ],
+      "min_cpu_speedup": 0.2918928267049873,
+      "max_cpu_speedup": 10.864758959785423
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1163084331764388,
+      "median_95_interval": [
+        0.6974916992712829,
+        5.829952646387762
+      ],
+      "min_cpu_speedup": 0.47954761771457366,
+      "max_cpu_speedup": 7.3180550753929205
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0566302813472597,
+      "median_95_interval": [
+        0.9261599552484577,
+        6.022582422526851
+      ],
+      "min_cpu_speedup": 0.6452109891349037,
+      "max_cpu_speedup": 20.712323660278635
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.742109944568125,
+      "median_95_interval": [
+        0.2886426764204389,
+        0.9671757908330838
+      ],
+      "min_cpu_speedup": 0.19116546486872263,
+      "max_cpu_speedup": 22.089085963792165
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 32,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.6255162641667315,
+      "median_95_interval": [
+        0.22424470808642802,
+        1.0664706831592168
+      ],
+      "min_cpu_speedup": 0.11743608217242281,
+      "max_cpu_speedup": 1.2041819156179139
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9814176717677987,
+      "median_95_interval": [
+        0.5440384421632501,
+        1.2501788754286842
+      ],
+      "min_cpu_speedup": 0.2969319435372225,
+      "max_cpu_speedup": 1.4624681758211624
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.9401763433918402,
+      "median_95_interval": [
+        1.5230841950661032,
+        2.791132602363369
+      ],
+      "min_cpu_speedup": 0.561415945740622,
+      "max_cpu_speedup": 3.5506003688900236
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.2195218887345094,
+      "median_95_interval": [
+        1.4628412621586597,
+        3.1710865468867273
+      ],
+      "min_cpu_speedup": 1.2173561862569828,
+      "max_cpu_speedup": 5.130395916996305
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9559636476183893,
+      "median_95_interval": [
+        0.7861267741479767,
+        1.3360301253516067
+      ],
+      "min_cpu_speedup": 0.3848388313167869,
+      "max_cpu_speedup": 4.071894117140706
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.711256352039759,
+      "median_95_interval": [
+        1.6999568645473617,
+        4.241886968769468
+      ],
+      "min_cpu_speedup": 0.6078117914071349,
+      "max_cpu_speedup": 9.149317980973551
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.4918802905795117,
+      "median_95_interval": [
+        1.8597836621647335,
+        3.3052045310473694
+      ],
+      "min_cpu_speedup": 1.2723941116971291,
+      "max_cpu_speedup": 4.4457718248056555
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9257823830586003,
+      "median_95_interval": [
+        0.8660016316077532,
+        1.1719212547337128
+      ],
+      "min_cpu_speedup": 0.8192054249716126,
+      "max_cpu_speedup": 1.5176701176920089
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9523021915129611,
+      "median_95_interval": [
+        0.839077224480009,
+        1.2536038897804282
+      ],
+      "min_cpu_speedup": 0.6992560636289458,
+      "max_cpu_speedup": 1.4318316948849237
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9999713461380718,
+      "median_95_interval": [
+        0.8376729274759402,
+        1.124798251026901
+      ],
+      "min_cpu_speedup": 0.7797599960818704,
+      "max_cpu_speedup": 1.2179208032958562
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0382040772589074,
+      "median_95_interval": [
+        0.7958167095935568,
+        1.102788490743316
+      ],
+      "min_cpu_speedup": 0.7098247652057843,
+      "max_cpu_speedup": 1.2443749987555222
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 3.383819558062833,
+      "median_95_interval": [
+        2.8356740111159904,
+        4.246749350732551
+      ],
+      "min_cpu_speedup": 2.6583618260497155,
+      "max_cpu_speedup": 4.352889050067711
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 3.6029419167985823,
+      "median_95_interval": [
+        3.1655391530427885,
+        4.183249678311703
+      ],
+      "min_cpu_speedup": 2.2574069380714317,
+      "max_cpu_speedup": 5.016180557951124
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9026337030252287,
+      "median_95_interval": [
+        0.7943127223425607,
+        0.9959068792365896
+      ],
+      "min_cpu_speedup": 0.24043222752790416,
+      "max_cpu_speedup": 1.1971492393372665
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0405012167423908,
+      "median_95_interval": [
+        0.5155101505320882,
+        1.1555767870395302
+      ],
+      "min_cpu_speedup": 0.44922513930351315,
+      "max_cpu_speedup": 1.286330130589989
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0183647167746777,
+      "median_95_interval": [
+        0.869992165779105,
+        1.3187858146851246
+      ],
+      "min_cpu_speedup": 0.5229689111209708,
+      "max_cpu_speedup": 4.799181113950144
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0587818896030656,
+      "median_95_interval": [
+        0.9316658087263967,
+        1.1931623994667113
+      ],
+      "min_cpu_speedup": 0.7815586661772429,
+      "max_cpu_speedup": 1.8191681211631159
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9991456969402319,
+      "median_95_interval": [
+        0.9020009694454602,
+        1.241339268054347
+      ],
+      "min_cpu_speedup": 0.7572610881067389,
+      "max_cpu_speedup": 2.5272139923284795
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 33,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9909494461810469,
+      "median_95_interval": [
+        0.8870705161668664,
+        1.108347973147476
+      ],
+      "min_cpu_speedup": 0.41626778707103285,
+      "max_cpu_speedup": 2.4106469274109323
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0229663754483354,
+      "median_95_interval": [
+        0.8753599092936516,
+        1.1618751703696955
+      ],
+      "min_cpu_speedup": 0.3170968115364406,
+      "max_cpu_speedup": 1.9638418896665035
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.5240569211518133,
+      "median_95_interval": [
+        2.141988726310895,
+        4.128014301995857
+      ],
+      "min_cpu_speedup": 1.8569220296645306,
+      "max_cpu_speedup": 5.042342581141699
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.6646214409307087,
+      "median_95_interval": [
+        2.121324051912458,
+        4.33983160130471
+      ],
+      "min_cpu_speedup": 1.0016110867313521,
+      "max_cpu_speedup": 13.018151403018658
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0253564422661865,
+      "median_95_interval": [
+        0.8699601401811606,
+        1.1542908844042432
+      ],
+      "min_cpu_speedup": 0.550918593333385,
+      "max_cpu_speedup": 1.5312314936946902
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 3.4614695614087703,
+      "median_95_interval": [
+        2.2745174362059295,
+        4.533241241786429
+      ],
+      "min_cpu_speedup": 1.5538513795862632,
+      "max_cpu_speedup": 6.538086477813434
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 3.200024139058911,
+      "median_95_interval": [
+        2.035060869360081,
+        4.219395528469688
+      ],
+      "min_cpu_speedup": 1.136816922449873,
+      "max_cpu_speedup": 9.187702852876386
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9826204025681659,
+      "median_95_interval": [
+        0.7844159676727304,
+        1.0361159127974597
+      ],
+      "min_cpu_speedup": 0.41323036690321413,
+      "max_cpu_speedup": 1.6308423901480014
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0119945523555063,
+      "median_95_interval": [
+        0.8912727443380623,
+        1.1208508038703626
+      ],
+      "min_cpu_speedup": 0.3977322619178863,
+      "max_cpu_speedup": 1.4766881957533549
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0665701771837273,
+      "median_95_interval": [
+        0.9182323453384756,
+        1.3529306696109222
+      ],
+      "min_cpu_speedup": 0.31152245761509245,
+      "max_cpu_speedup": 1.810709696686076
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0605177701148834,
+      "median_95_interval": [
+        0.8827984231589301,
+        1.423830710055559
+      ],
+      "min_cpu_speedup": 0.4059034110726327,
+      "max_cpu_speedup": 2.2164498775718458
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 5.220177408976936,
+      "median_95_interval": [
+        2.7963334463812046,
+        14.810575207800595
+      ],
+      "min_cpu_speedup": 1.9870688882849092,
+      "max_cpu_speedup": 34.15441049458793
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 5.358497792892344,
+      "median_95_interval": [
+        2.7672336409550495,
+        11.064189737559929
+      ],
+      "min_cpu_speedup": 1.7366536276095503,
+      "max_cpu_speedup": 30.75533977567605
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9313546251727469,
+      "median_95_interval": [
+        0.37597036044242055,
+        2.4968563508062376
+      ],
+      "min_cpu_speedup": 0.13052845707284547,
+      "max_cpu_speedup": 3.620515783340289
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.432152625201522,
+      "median_95_interval": [
+        0.5432636878378725,
+        3.1699082803749654
+      ],
+      "min_cpu_speedup": 0.18995080622903274,
+      "max_cpu_speedup": 14.39518938102841
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.2002320391033676,
+      "median_95_interval": [
+        0.6351815166900433,
+        1.496610244278764
+      ],
+      "min_cpu_speedup": 0.5690414497426577,
+      "max_cpu_speedup": 17.448635553642013
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0160268467522122,
+      "median_95_interval": [
+        0.7071747348583319,
+        1.3390185261864374
+      ],
+      "min_cpu_speedup": 0.13536584189256987,
+      "max_cpu_speedup": 4.877729557238853
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9080025754939226,
+      "median_95_interval": [
+        0.7973248283516078,
+        1.086804957902871
+      ],
+      "min_cpu_speedup": 0.21945844099589082,
+      "max_cpu_speedup": 1.2714816730623488
+    },
+    {
+      "dataset": "git-t4100-apply3.patch",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9500234871238721,
+      "median_95_interval": [
+        0.5737155140686929,
+        1.201647995216774
+      ],
+      "min_cpu_speedup": 0.21289658416029586,
+      "max_cpu_speedup": 4.316500378929134
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:lines",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 194,
+      "median_cpu_speedup": 1.0419861777170987,
+      "median_95_interval": [
+        0.9210693229842848,
+        1.127830830938918
+      ],
+      "min_cpu_speedup": 0.8149194677387839,
+      "max_cpu_speedup": 1.4874795336762014
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:lines",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 194,
+      "median_cpu_speedup": 1.0569558261571355,
+      "median_95_interval": [
+        0.9499461782100579,
+        1.0807365509259972
+      ],
+      "min_cpu_speedup": 0.8491128610899968,
+      "max_cpu_speedup": 1.2733879511852948
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:lines",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 194,
+      "median_cpu_speedup": 1.0231184602846148,
+      "median_95_interval": [
+        0.9625890974237511,
+        1.129059355581901
+      ],
+      "min_cpu_speedup": 0.570840029638239,
+      "max_cpu_speedup": 1.165693317949493
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:tiny_lines",
+      "bytes": 119,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 36,
+      "median_cpu_speedup": 0.9349454193658231,
+      "median_95_interval": [
+        0.7729934868472262,
+        1.0350012175948908
+      ],
+      "min_cpu_speedup": 0.7166081022963218,
+      "max_cpu_speedup": 1.382493731631104
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:tiny_lines",
+      "bytes": 119,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 36,
+      "median_cpu_speedup": 1.020050889677901,
+      "median_95_interval": [
+        0.9482843535398576,
+        1.1310735722831387
+      ],
+      "min_cpu_speedup": 0.7110987918641994,
+      "max_cpu_speedup": 1.3973778214886026
+    },
+    {
+      "dataset": "git-t4100-apply1.patch:tiny_lines",
+      "bytes": 119,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 36,
+      "median_cpu_speedup": 1.0188051713340838,
+      "median_95_interval": [
+        0.9373646389676816,
+        1.3378424131113478
+      ],
+      "min_cpu_speedup": 0.9162156888505469,
+      "max_cpu_speedup": 1.5219789902887315
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8396647402465975,
+      "median_95_interval": [
+        0.5267757571182867,
+        1.4268321642747228
+      ],
+      "min_cpu_speedup": 0.35801836277272986,
+      "max_cpu_speedup": 2.197029803713593
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.61823885401143,
+      "median_95_interval": [
+        8.283161492122336,
+        21.21399445830134
+      ],
+      "min_cpu_speedup": 2.795298583369511,
+      "max_cpu_speedup": 34.4128263578321
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 16.469855889264114,
+      "median_95_interval": [
+        9.897740983520931,
+        23.136135889712698
+      ],
+      "min_cpu_speedup": 3.853218561927215,
+      "max_cpu_speedup": 23.856351825708725
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.075810308866027,
+      "median_95_interval": [
+        0.9211821171463968,
+        1.7738771836429938
+      ],
+      "min_cpu_speedup": 0.6903958911969647,
+      "max_cpu_speedup": 3.1369173593591255
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.690204808740535,
+      "median_95_interval": [
+        3.8811495740522477,
+        19.316030758129255
+      ],
+      "min_cpu_speedup": 2.2677876321648274,
+      "max_cpu_speedup": 31.111979382516388
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 9.930129943930634,
+      "median_95_interval": [
+        3.758940426992108,
+        16.68866804336603
+      ],
+      "min_cpu_speedup": 1.278435538309081,
+      "max_cpu_speedup": 23.482612305677264
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1009677352510412,
+      "median_95_interval": [
+        0.6335735149628038,
+        1.58655923772765
+      ],
+      "min_cpu_speedup": 0.49319045949223217,
+      "max_cpu_speedup": 5.131955964876747
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0085843171220068,
+      "median_95_interval": [
+        0.5655727532923859,
+        1.2655993458873382
+      ],
+      "min_cpu_speedup": 0.3550096967378899,
+      "max_cpu_speedup": 2.5452171597482693
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9839782585188079,
+      "median_95_interval": [
+        0.4390652563037511,
+        1.2356799399761633
+      ],
+      "min_cpu_speedup": 0.24661149755553952,
+      "max_cpu_speedup": 1.6042370806107797
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0992336794862183,
+      "median_95_interval": [
+        0.5691283099996296,
+        3.597324710956501
+      ],
+      "min_cpu_speedup": 0.3004183919678616,
+      "max_cpu_speedup": 9.996810130068157
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.901762148399122,
+      "median_95_interval": [
+        9.120843091334894,
+        32.837425160974504
+      ],
+      "min_cpu_speedup": 2.5758223712345405,
+      "max_cpu_speedup": 131.34354009279886
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.496091471822119,
+      "median_95_interval": [
+        9.203034008060499,
+        30.36046838407494
+      ],
+      "min_cpu_speedup": 0.7160383279800308,
+      "max_cpu_speedup": 57.69775388786384
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.050960728344905,
+      "median_95_interval": [
+        0.9301718404674572,
+        1.324424357815333
+      ],
+      "min_cpu_speedup": 0.869041278373639,
+      "max_cpu_speedup": 1.3514374189496976
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1894608793562713,
+      "median_95_interval": [
+        0.9554384956758368,
+        1.7643941100877008
+      ],
+      "min_cpu_speedup": 0.5117921968301097,
+      "max_cpu_speedup": 2.641202400469362
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1291788203196016,
+      "median_95_interval": [
+        0.9321426369655894,
+        1.543830024982091
+      ],
+      "min_cpu_speedup": 0.5363847690472868,
+      "max_cpu_speedup": 1.9543653027766807
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0847676855876096,
+      "median_95_interval": [
+        0.9258265957158048,
+        1.1822775401300256
+      ],
+      "min_cpu_speedup": 0.906210233915443,
+      "max_cpu_speedup": 1.5300744261888641
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0331123708985823,
+      "median_95_interval": [
+        0.8918606160610716,
+        1.1209191988241158
+      ],
+      "min_cpu_speedup": 0.8401619360224643,
+      "max_cpu_speedup": 1.4528166126855868
+    },
+    {
+      "dataset": "git-t4100-apply1.patch",
+      "bytes": 5654,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9667288212036519,
+      "median_95_interval": [
+        0.9045236992896682,
+        1.0115973990855185
+      ],
+      "min_cpu_speedup": 0.8501419537847767,
+      "max_cpu_speedup": 1.067548711802062
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:lines",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 72,
+      "median_cpu_speedup": 0.9945673154029948,
+      "median_95_interval": [
+        0.6845409153372395,
+        1.1764952806176507
+      ],
+      "min_cpu_speedup": 0.3141567422680208,
+      "max_cpu_speedup": 2.1177628648423124
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:lines",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 72,
+      "median_cpu_speedup": 0.974899786505445,
+      "median_95_interval": [
+        0.8726715520586504,
+        1.091606290027686
+      ],
+      "min_cpu_speedup": 0.8197877418436034,
+      "max_cpu_speedup": 1.616405433325308
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:lines",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 72,
+      "median_cpu_speedup": 1.008120675100431,
+      "median_95_interval": [
+        0.8076611692019413,
+        1.324056020461059
+      ],
+      "min_cpu_speedup": 0.7632608259214446,
+      "max_cpu_speedup": 3.1296310916473553
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:tiny_lines",
+      "bytes": 78,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 20,
+      "median_cpu_speedup": 0.9861853323639715,
+      "median_95_interval": [
+        0.8595742964832049,
+        1.0624220338015122
+      ],
+      "min_cpu_speedup": 0.7519919435487991,
+      "max_cpu_speedup": 1.124982459854171
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:tiny_lines",
+      "bytes": 78,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 20,
+      "median_cpu_speedup": 1.0068021754046603,
+      "median_95_interval": [
+        0.9789817303565638,
+        1.1226337583913357
+      ],
+      "min_cpu_speedup": 0.5800117157204806,
+      "max_cpu_speedup": 1.2151189920671954
+    },
+    {
+      "dataset": "git-t4100-apply2.patch:tiny_lines",
+      "bytes": 78,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 20,
+      "median_cpu_speedup": 1.0625687762789204,
+      "median_95_interval": [
+        0.8934119441667367,
+        1.1313571394470292
+      ],
+      "min_cpu_speedup": 0.6456603813618776,
+      "max_cpu_speedup": 1.1441999615015823
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8813054036540582,
+      "median_95_interval": [
+        0.6886467321642651,
+        0.997130453003046
+      ],
+      "min_cpu_speedup": 0.5289349599144603,
+      "max_cpu_speedup": 3.8458599162347293
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 17.155441365232534,
+      "median_95_interval": [
+        3.1991480196858832,
+        23.365078683945665
+      ],
+      "min_cpu_speedup": 1.054227631468629,
+      "max_cpu_speedup": 30.425569862209613
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 16.26770328559082,
+      "median_95_interval": [
+        3.3959861439859043,
+        23.95528239617386
+      ],
+      "min_cpu_speedup": 1.786621997665812,
+      "max_cpu_speedup": 51.18048240199709
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.2041656905134561,
+      "median_95_interval": [
+        0.5743122647159227,
+        1.9050423941543941
+      ],
+      "min_cpu_speedup": 0.5332635993155178,
+      "max_cpu_speedup": 3.3188475805184163
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 14.655071831669634,
+      "median_95_interval": [
+        8.010461974429946,
+        26.190776858998515
+      ],
+      "min_cpu_speedup": 0.8715957204318326,
+      "max_cpu_speedup": 53.47882147310417
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.956150535394345,
+      "median_95_interval": [
+        7.072049716655956,
+        23.581771278141204
+      ],
+      "min_cpu_speedup": 1.6295196803428484,
+      "max_cpu_speedup": 85.22637256129767
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.7339231660571792,
+      "median_95_interval": [
+        0.270420914364095,
+        1.796987733144708
+      ],
+      "min_cpu_speedup": 0.07713050733127419,
+      "max_cpu_speedup": 14.774924519777917
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9878566317600068,
+      "median_95_interval": [
+        0.42521935653039417,
+        5.0282200087520055
+      ],
+      "min_cpu_speedup": 0.18304559168021628,
+      "max_cpu_speedup": 12.646563619266976
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1912557753389725,
+      "median_95_interval": [
+        0.5855348660493706,
+        9.257752916703005
+      ],
+      "min_cpu_speedup": 0.10779007561556822,
+      "max_cpu_speedup": 19.22424318269989
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0482110392454391,
+      "median_95_interval": [
+        0.9491892310295542,
+        1.1369452014985744
+      ],
+      "min_cpu_speedup": 0.8264291877442604,
+      "max_cpu_speedup": 1.3265462577138472
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.519887720959552,
+      "median_95_interval": [
+        8.40013702565916,
+        11.622887398022394
+      ],
+      "min_cpu_speedup": 3.4727657925700006,
+      "max_cpu_speedup": 18.617876137703895
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 9.605647281329592,
+      "median_95_interval": [
+        7.760470307423697,
+        12.287161925243694
+      ],
+      "min_cpu_speedup": 4.20213352102062,
+      "max_cpu_speedup": 14.034848788303625
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0433373221771052,
+      "median_95_interval": [
+        0.7662319529336079,
+        1.2026719805143844
+      ],
+      "min_cpu_speedup": 0.2185774144110206,
+      "max_cpu_speedup": 1.3929998437888997
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8722485007211009,
+      "median_95_interval": [
+        0.6296368106250443,
+        1.0133948800236046
+      ],
+      "min_cpu_speedup": 0.21634672621278156,
+      "max_cpu_speedup": 1.1144249749903639
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8226677699489224,
+      "median_95_interval": [
+        0.7894234508426542,
+        1.068630644880796
+      ],
+      "min_cpu_speedup": 0.5465681938302572,
+      "max_cpu_speedup": 2.1269272339159064
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0014366793435963,
+      "median_95_interval": [
+        0.9327462371138516,
+        1.143663383731202
+      ],
+      "min_cpu_speedup": 0.7068972406712992,
+      "max_cpu_speedup": 1.317289041841655
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9632629037281022,
+      "median_95_interval": [
+        0.7852034947951836,
+        1.0166250112268378
+      ],
+      "min_cpu_speedup": 0.7320595454095182,
+      "max_cpu_speedup": 1.215502958346333
+    },
+    {
+      "dataset": "git-t4100-apply2.patch",
+      "bytes": 1935,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.991923330383713,
+      "median_95_interval": [
+        0.832892404931688,
+        1.035595420791746
+      ],
+      "min_cpu_speedup": 0.6865687106580758,
+      "max_cpu_speedup": 1.10461452180747
+    },
+    {
+      "dataset": "twitter.json:lines",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 15482,
+      "median_cpu_speedup": 1.1414592001966803,
+      "median_95_interval": [
+        0.863818449258815,
+        1.7368250756864085
+      ],
+      "min_cpu_speedup": 0.46577215523106735,
+      "max_cpu_speedup": 3.0392080942159803
+    },
+    {
+      "dataset": "twitter.json:lines",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 15482,
+      "median_cpu_speedup": 1.1221638949493589,
+      "median_95_interval": [
+        0.9017772952261934,
+        1.2073270001652956
+      ],
+      "min_cpu_speedup": 0.638877896752829,
+      "max_cpu_speedup": 1.3722707764720807
+    },
+    {
+      "dataset": "twitter.json:lines",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 15482,
+      "median_cpu_speedup": 0.9609665949978698,
+      "median_95_interval": [
+        0.6574502077320732,
+        1.3716532634628722
+      ],
+      "min_cpu_speedup": 0.3862336449004066,
+      "max_cpu_speedup": 2.0390158376524354
+    },
+    {
+      "dataset": "twitter.json:tiny_lines",
+      "bytes": 1312,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 204,
+      "median_cpu_speedup": 0.9434850503324712,
+      "median_95_interval": [
+        0.8588435525496129,
+        1.045934246199401
+      ],
+      "min_cpu_speedup": 0.44833193271968225,
+      "max_cpu_speedup": 1.270308158159339
+    },
+    {
+      "dataset": "twitter.json:tiny_lines",
+      "bytes": 1312,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 204,
+      "median_cpu_speedup": 0.9363373361401488,
+      "median_95_interval": [
+        0.7411989462135748,
+        1.1017441006233808
+      ],
+      "min_cpu_speedup": 0.3476685334731668,
+      "max_cpu_speedup": 1.3167152482505093
+    },
+    {
+      "dataset": "twitter.json:tiny_lines",
+      "bytes": 1312,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 204,
+      "median_cpu_speedup": 0.9770626444044435,
+      "median_95_interval": [
+        0.7926587936587484,
+        1.0777696414839983
+      ],
+      "min_cpu_speedup": 0.5954884461519772,
+      "max_cpu_speedup": 1.1249682371142753
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8774510032286663,
+      "median_95_interval": [
+        0.6875450322558522,
+        0.9726770982309184
+      ],
+      "min_cpu_speedup": 0.3938378286840801,
+      "max_cpu_speedup": 1.9262592559106273
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.8494200054959,
+      "median_95_interval": [
+        7.332330108200187,
+        15.074561752196209
+      ],
+      "min_cpu_speedup": 4.6862062502003905,
+      "max_cpu_speedup": 29.653128211121988
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.425005426746857,
+      "median_95_interval": [
+        9.572918340868698,
+        24.042040413224434
+      ],
+      "min_cpu_speedup": 5.457707118350532,
+      "max_cpu_speedup": 32.900618970395584
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9988287556605718,
+      "median_95_interval": [
+        0.7090153140619289,
+        1.425668838330434
+      ],
+      "min_cpu_speedup": 0.04587207073509482,
+      "max_cpu_speedup": 3.5943030292313307
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.255512233526364,
+      "median_95_interval": [
+        7.653873232736475,
+        11.729104145000743
+      ],
+      "min_cpu_speedup": 5.57030753968254,
+      "max_cpu_speedup": 33.65435924121292
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.605780813143603,
+      "median_95_interval": [
+        7.307462934583926,
+        12.665758032174901
+      ],
+      "min_cpu_speedup": 5.693402777777778,
+      "max_cpu_speedup": 166.8525773980553
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0074175118591802,
+      "median_95_interval": [
+        0.8835531796415733,
+        1.0585473659361053
+      ],
+      "min_cpu_speedup": 0.3400769389072275,
+      "max_cpu_speedup": 2.4961660736901212
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0442759556571193,
+      "median_95_interval": [
+        0.9394030865046088,
+        1.2211518963180414
+      ],
+      "min_cpu_speedup": 0.912844650237137,
+      "max_cpu_speedup": 1.3790781744024583
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.022484145176422,
+      "median_95_interval": [
+        0.8795199457869354,
+        1.381054316290062
+      ],
+      "min_cpu_speedup": 0.4892109980938863,
+      "max_cpu_speedup": 2.9786364255343725
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1356902253634016,
+      "median_95_interval": [
+        0.6201340153573929,
+        1.3327942645609956
+      ],
+      "min_cpu_speedup": 0.2668812506623156,
+      "max_cpu_speedup": 1.7127585983548157
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.662768934468549,
+      "median_95_interval": [
+        7.355244272855728,
+        17.33867152633145
+      ],
+      "min_cpu_speedup": 3.2426966910209765,
+      "max_cpu_speedup": 45.18660681772579
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 10.809257728058505,
+      "median_95_interval": [
+        6.458454230756304,
+        19.333888813667592
+      ],
+      "min_cpu_speedup": 3.0637405168427723,
+      "max_cpu_speedup": 38.17934617013845
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9521895033620265,
+      "median_95_interval": [
+        0.6883379266824874,
+        1.5342000421809485
+      ],
+      "min_cpu_speedup": 0.5113998168572893,
+      "max_cpu_speedup": 1.7712310331611516
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9066120443644629,
+      "median_95_interval": [
+        0.5382661387031021,
+        1.443900518448804
+      ],
+      "min_cpu_speedup": 0.4933571748645914,
+      "max_cpu_speedup": 2.2264300158953083
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.954176396259625,
+      "median_95_interval": [
+        0.8151960367766625,
+        1.1274787840045546
+      ],
+      "min_cpu_speedup": 0.5183990851068608,
+      "max_cpu_speedup": 1.3466730426981783
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.015746513922302,
+      "median_95_interval": [
+        0.9956406838412554,
+        1.0880223683902035
+      ],
+      "min_cpu_speedup": 0.9121910111129838,
+      "max_cpu_speedup": 1.2657831384631026
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.01406594391756,
+      "median_95_interval": [
+        0.9629177662610054,
+        1.0654752218531893
+      ],
+      "min_cpu_speedup": 0.9221757452098602,
+      "max_cpu_speedup": 1.1093931279708233
+    },
+    {
+      "dataset": "twitter.json",
+      "bytes": 631515,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9960627626607805,
+      "median_95_interval": [
+        0.8898927920610722,
+        1.0556097950210328
+      ],
+      "min_cpu_speedup": 0.8417517894470261,
+      "max_cpu_speedup": 1.0900780958518332
+    },
+    {
+      "dataset": "citm_catalog.json:lines",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 50469,
+      "median_cpu_speedup": 1.1145739143101432,
+      "median_95_interval": [
+        0.9574574840236473,
+        1.3771734389451826
+      ],
+      "min_cpu_speedup": 0.9075713570880494,
+      "max_cpu_speedup": 2.6536031544269405
+    },
+    {
+      "dataset": "citm_catalog.json:lines",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 50469,
+      "median_cpu_speedup": 1.0358465820395888,
+      "median_95_interval": [
+        0.9392528590301789,
+        1.2883708282459103
+      ],
+      "min_cpu_speedup": 0.4059822586201909,
+      "max_cpu_speedup": 2.8014769560784716
+    },
+    {
+      "dataset": "citm_catalog.json:lines",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 50469,
+      "median_cpu_speedup": 0.9722681681362673,
+      "median_95_interval": [
+        0.7902867805328088,
+        1.0557256654616334
+      ],
+      "min_cpu_speedup": 0.34304843507144156,
+      "max_cpu_speedup": 1.3682329202946786
+    },
+    {
+      "dataset": "citm_catalog.json:tiny_lines",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 11,
+      "median_cpu_speedup": 0.9571692406727019,
+      "median_95_interval": [
+        0.8807497242817885,
+        1.0856798377036285
+      ],
+      "min_cpu_speedup": 0.7609191145127296,
+      "max_cpu_speedup": 1.3302891003700594
+    },
+    {
+      "dataset": "citm_catalog.json:tiny_lines",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 11,
+      "median_cpu_speedup": 1.0119219849936507,
+      "median_95_interval": [
+        0.8893986494568777,
+        1.0530853913309748
+      ],
+      "min_cpu_speedup": 0.621652893819966,
+      "max_cpu_speedup": 1.331338019617843
+    },
+    {
+      "dataset": "citm_catalog.json:tiny_lines",
+      "bytes": 65,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 11,
+      "median_cpu_speedup": 0.966866529596932,
+      "median_95_interval": [
+        0.9059049981419005,
+        1.1245050845616016
+      ],
+      "min_cpu_speedup": 0.8169763145167596,
+      "max_cpu_speedup": 1.3015752182336555
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.893889346072652,
+      "median_95_interval": [
+        0.8208164130207127,
+        1.1043103506323637
+      ],
+      "min_cpu_speedup": 0.6087157781109015,
+      "max_cpu_speedup": 1.724478320601139
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 9.33984915058496,
+      "median_95_interval": [
+        6.690604686100598,
+        11.281533364520119
+      ],
+      "min_cpu_speedup": 6.286028993242102,
+      "max_cpu_speedup": 14.831734568109
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.704679575204198,
+      "median_95_interval": [
+        6.900891259018692,
+        12.357600621344394
+      ],
+      "min_cpu_speedup": 6.189024684181423,
+      "max_cpu_speedup": 19.55105260390191
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0170621315696784,
+      "median_95_interval": [
+        0.8430241911317059,
+        1.2517626691609074
+      ],
+      "min_cpu_speedup": 0.09417165380282772,
+      "max_cpu_speedup": 9.943212445032863
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.737890747559725,
+      "median_95_interval": [
+        7.66251310923442,
+        13.40446462987481
+      ],
+      "min_cpu_speedup": 3.466740643721652,
+      "max_cpu_speedup": 83.79577944179714
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.908423265814053,
+      "median_95_interval": [
+        7.828220541658587,
+        10.944964327194292
+      ],
+      "min_cpu_speedup": 3.264279997089427,
+      "max_cpu_speedup": 89.7342246530943
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.067422041466426,
+      "median_95_interval": [
+        0.7608899710435144,
+        1.4421652939287877
+      ],
+      "min_cpu_speedup": 0.08791226254781348,
+      "max_cpu_speedup": 8.505013094402052
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8453838174417627,
+      "median_95_interval": [
+        0.36903598272971005,
+        1.1042281273391747
+      ],
+      "min_cpu_speedup": 0.27390499284279923,
+      "max_cpu_speedup": 7.59101842513167
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9127129455056711,
+      "median_95_interval": [
+        0.3318561193047591,
+        1.0439364586794513
+      ],
+      "min_cpu_speedup": 0.2183767339893014,
+      "max_cpu_speedup": 8.928653926466051
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.7622407020131172,
+      "median_95_interval": [
+        0.41597906723907974,
+        2.4794772260127793
+      ],
+      "min_cpu_speedup": 0.10923861233676993,
+      "max_cpu_speedup": 7.36485124430398
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 29.698996158163474,
+      "median_95_interval": [
+        7.762154689360323,
+        51.18779048981051
+      ],
+      "min_cpu_speedup": 0.7596254875358646,
+      "max_cpu_speedup": 67.0785888242457
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 31.892771369074076,
+      "median_95_interval": [
+        9.107935326748748,
+        66.98788699226544
+      ],
+      "min_cpu_speedup": 0.4723724948787115,
+      "max_cpu_speedup": 69.7546603445309
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.976830822971077,
+      "median_95_interval": [
+        0.8166505385057513,
+        1.1688801483816247
+      ],
+      "min_cpu_speedup": 0.43039441443187826,
+      "max_cpu_speedup": 3.4907024008067333
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8841993531056371,
+      "median_95_interval": [
+        0.6881654330297796,
+        1.1406209097951225
+      ],
+      "min_cpu_speedup": 0.408010837127177,
+      "max_cpu_speedup": 3.379016311111929
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9469923908771827,
+      "median_95_interval": [
+        0.7369004292406688,
+        1.0508345499016207
+      ],
+      "min_cpu_speedup": 0.36986053375940287,
+      "max_cpu_speedup": 2.8908150384710978
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0374337972814436,
+      "median_95_interval": [
+        0.7192026373639441,
+        1.8478553511248021
+      ],
+      "min_cpu_speedup": 0.3169787374282292,
+      "max_cpu_speedup": 3.924480991658275
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.041277398173328,
+      "median_95_interval": [
+        0.9498405204518235,
+        1.9439476138042553
+      ],
+      "min_cpu_speedup": 0.7643188237517565,
+      "max_cpu_speedup": 10.629465798682725
+    },
+    {
+      "dataset": "citm_catalog.json",
+      "bytes": 1727204,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0770295099665517,
+      "median_95_interval": [
+        0.9364904091516212,
+        1.4165572164108429
+      ],
+      "min_cpu_speedup": 0.894257876441057,
+      "max_cpu_speedup": 3.0856265755929853
+    },
+    {
+      "dataset": "git-ws.c:lines",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 391,
+      "median_cpu_speedup": 0.9643825973167399,
+      "median_95_interval": [
+        0.7205341610799013,
+        1.1271538335191014
+      ],
+      "min_cpu_speedup": 0.4769526495879454,
+      "max_cpu_speedup": 6.4301035882502635
+    },
+    {
+      "dataset": "git-ws.c:lines",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 391,
+      "median_cpu_speedup": 1.0554151296620655,
+      "median_95_interval": [
+        0.8985268181774444,
+        1.3631848272030176
+      ],
+      "min_cpu_speedup": 0.131600556210501,
+      "max_cpu_speedup": 6.642126012076832
+    },
+    {
+      "dataset": "git-ws.c:lines",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 391,
+      "median_cpu_speedup": 1.2300808905605023,
+      "median_95_interval": [
+        0.893811179246515,
+        1.4450614855139232
+      ],
+      "min_cpu_speedup": 0.12095250112828244,
+      "max_cpu_speedup": 4.042138192524629
+    },
+    {
+      "dataset": "git-ws.c:tiny_lines",
+      "bytes": 339,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 109,
+      "median_cpu_speedup": 0.822141779905949,
+      "median_95_interval": [
+        0.6457956599824326,
+        1.5987620455998248
+      ],
+      "min_cpu_speedup": 0.17260992944523745,
+      "max_cpu_speedup": 2.8326484364984665
+    },
+    {
+      "dataset": "git-ws.c:tiny_lines",
+      "bytes": 339,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 109,
+      "median_cpu_speedup": 0.9907657141612659,
+      "median_95_interval": [
+        0.492258245776978,
+        1.7972677891010456
+      ],
+      "min_cpu_speedup": 0.4618651862172613,
+      "max_cpu_speedup": 3.6024763832364552
+    },
+    {
+      "dataset": "git-ws.c:tiny_lines",
+      "bytes": 339,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 109,
+      "median_cpu_speedup": 0.8436691865112088,
+      "median_95_interval": [
+        0.6003084460440007,
+        2.6757741440581118
+      ],
+      "min_cpu_speedup": 0.5098428807663268,
+      "max_cpu_speedup": 5.158523088698458
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0831615420471592,
+      "median_95_interval": [
+        0.8758807898922667,
+        1.313393010827497
+      ],
+      "min_cpu_speedup": 0.5242635042208197,
+      "max_cpu_speedup": 11.071354756163574
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 17.933117571103793,
+      "median_95_interval": [
+        10.037643960274377,
+        22.437158820486292
+      ],
+      "min_cpu_speedup": 4.7820313056046775,
+      "max_cpu_speedup": 233.71657063147796
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 16.130422621124627,
+      "median_95_interval": [
+        13.10522544898739,
+        21.11002454341595
+      ],
+      "min_cpu_speedup": 3.8591012367849067,
+      "max_cpu_speedup": 27.94879262225458
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.6083770622273934,
+      "median_95_interval": [
+        0.20870417937741817,
+        4.694051279235753
+      ],
+      "min_cpu_speedup": 0.09104884062715893,
+      "max_cpu_speedup": 10.981748862881382
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 23.931361045235874,
+      "median_95_interval": [
+        7.773319357608255,
+        64.14637166315354
+      ],
+      "min_cpu_speedup": 7.666853090770951,
+      "max_cpu_speedup": 85.08881110019958
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 32.271751739516084,
+      "median_95_interval": [
+        8.462303460975495,
+        101.83685586224861
+      ],
+      "min_cpu_speedup": 7.6259060578306945,
+      "max_cpu_speedup": 129.22572878740976
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9997911410382796,
+      "median_95_interval": [
+        0.8611952214158821,
+        1.000167129057058
+      ],
+      "min_cpu_speedup": 0.32999626468035553,
+      "max_cpu_speedup": 1.0035186547205135
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9997535736384593,
+      "median_95_interval": [
+        0.8510904578714206,
+        1.0006685720971435
+      ],
+      "min_cpu_speedup": 0.017354168523306127,
+      "max_cpu_speedup": 1.0031832765189492
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9996524075092084,
+      "median_95_interval": [
+        0.9950671073717948,
+        1.0023452943344389
+      ],
+      "min_cpu_speedup": 0.05258898472719352,
+      "max_cpu_speedup": 1.1619532333818048
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0176311412147916,
+      "median_95_interval": [
+        0.1587508890086607,
+        1.0452215710315993
+      ],
+      "min_cpu_speedup": 0.08161283488578902,
+      "max_cpu_speedup": 10.698363379239986
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.134852300210213,
+      "median_95_interval": [
+        10.723327267783564,
+        11.540861501017604
+      ],
+      "min_cpu_speedup": 0.18180884489984284,
+      "max_cpu_speedup": 120.91772909621726
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.099283507627112,
+      "median_95_interval": [
+        10.628762055204524,
+        40.140509144834404
+      ],
+      "min_cpu_speedup": 1.1452461528572873,
+      "max_cpu_speedup": 131.7637423711751
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9987160041543979,
+      "median_95_interval": [
+        0.21943094646061598,
+        1.5226218500693782
+      ],
+      "min_cpu_speedup": 0.1205957694868282,
+      "max_cpu_speedup": 8.321962460843219
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9982681976118024,
+      "median_95_interval": [
+        0.8610276020633049,
+        3.4021848123966003
+      ],
+      "min_cpu_speedup": 0.21839139901329388,
+      "max_cpu_speedup": 8.370611562862784
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 2.4119357514589854,
+      "median_95_interval": [
+        0.8393995925806798,
+        4.4610555842661315
+      ],
+      "min_cpu_speedup": 0.22473770440020382,
+      "max_cpu_speedup": 8.290792074125408
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.984002121417761,
+      "median_95_interval": [
+        0.7005524588832328,
+        1.2798712610590406
+      ],
+      "min_cpu_speedup": 0.6201458984388943,
+      "max_cpu_speedup": 2.296992110829854
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0641547044428976,
+      "median_95_interval": [
+        0.9893857596047878,
+        1.4209425657600812
+      ],
+      "min_cpu_speedup": 0.8594874810660377,
+      "max_cpu_speedup": 4.084873475466646
+    },
+    {
+      "dataset": "git-ws.c",
+      "bytes": 9700,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1734614269357175,
+      "median_95_interval": [
+        0.9510852539967736,
+        1.726836818888915
+      ],
+      "min_cpu_speedup": 0.60802376881116,
+      "max_cpu_speedup": 3.191628408068622
+    },
+    {
+      "dataset": "blame.c:lines",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 2953,
+      "median_cpu_speedup": 0.9923738398640739,
+      "median_95_interval": [
+        0.8452797515963668,
+        1.4752692664342764
+      ],
+      "min_cpu_speedup": 0.464137882271763,
+      "max_cpu_speedup": 1.74967716782751
+    },
+    {
+      "dataset": "blame.c:lines",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 2953,
+      "median_cpu_speedup": 1.0037642037648142,
+      "median_95_interval": [
+        0.9543982400457472,
+        1.3222265094018646
+      ],
+      "min_cpu_speedup": 0.8155721667258164,
+      "max_cpu_speedup": 1.80834891239604
+    },
+    {
+      "dataset": "blame.c:lines",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 2953,
+      "median_cpu_speedup": 1.0492594976299219,
+      "median_95_interval": [
+        0.8236707100325369,
+        1.685369625834671
+      ],
+      "min_cpu_speedup": 0.5942480689572278,
+      "max_cpu_speedup": 2.1448357116223633
+    },
+    {
+      "dataset": "blame.c:tiny_lines",
+      "bytes": 2179,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 829,
+      "median_cpu_speedup": 1.0607292161814743,
+      "median_95_interval": [
+        0.9137537508610237,
+        1.2647693753008244
+      ],
+      "min_cpu_speedup": 0.3646167472060206,
+      "max_cpu_speedup": 2.423415688090471
+    },
+    {
+      "dataset": "blame.c:tiny_lines",
+      "bytes": 2179,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 829,
+      "median_cpu_speedup": 1.1411756835867972,
+      "median_95_interval": [
+        0.9858286403281908,
+        1.5849057540470555
+      ],
+      "min_cpu_speedup": 0.854522319405336,
+      "max_cpu_speedup": 2.6554105039735374
+    },
+    {
+      "dataset": "blame.c:tiny_lines",
+      "bytes": 2179,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 829,
+      "median_cpu_speedup": 1.008123047977887,
+      "median_95_interval": [
+        0.9383504980594387,
+        1.1038621769558454
+      ],
+      "min_cpu_speedup": 0.9158891293969577,
+      "max_cpu_speedup": 4.346771688881122
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0644908372769541,
+      "median_95_interval": [
+        0.9318786393739188,
+        1.2800208649149578
+      ],
+      "min_cpu_speedup": 0.5578988920360228,
+      "max_cpu_speedup": 2.3048843085897825
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.832054096702718,
+      "median_95_interval": [
+        12.10935606686256,
+        20.425741075352835
+      ],
+      "min_cpu_speedup": 6.398659652691921,
+      "max_cpu_speedup": 42.747743737721024
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.270859687492152,
+      "median_95_interval": [
+        10.704491632106638,
+        18.351778098809653
+      ],
+      "min_cpu_speedup": 5.16365114448265,
+      "max_cpu_speedup": 33.35267058555573
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.2454768821949134,
+      "median_95_interval": [
+        0.7505276141065815,
+        1.983162482308267
+      ],
+      "min_cpu_speedup": 0.35050184224047215,
+      "max_cpu_speedup": 3.6777338785476785
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 14.335302960421204,
+      "median_95_interval": [
+        6.553202191554393,
+        34.8484195612878
+      ],
+      "min_cpu_speedup": 0.8534914918355799,
+      "max_cpu_speedup": 56.66164878429755
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 11.207925121754212,
+      "median_95_interval": [
+        5.914276452189773,
+        27.052867800071336
+      ],
+      "min_cpu_speedup": 0.5130524347981537,
+      "max_cpu_speedup": 33.14724711619788
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9477586658224657,
+      "median_95_interval": [
+        0.6732259208766297,
+        1.330934267251581
+      ],
+      "min_cpu_speedup": 0.3964920677330643,
+      "max_cpu_speedup": 1.951026646723225
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1191420807052848,
+      "median_95_interval": [
+        0.8663680442232824,
+        1.341797850900553
+      ],
+      "min_cpu_speedup": 0.6019570140092655,
+      "max_cpu_speedup": 3.341425871207807
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.090961922033852,
+      "median_95_interval": [
+        0.8941382013714466,
+        2.510586700955526
+      ],
+      "min_cpu_speedup": 0.6642841956588719,
+      "max_cpu_speedup": 3.1070901191126006
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8536576770249955,
+      "median_95_interval": [
+        0.7430973173605044,
+        1.0476875992084278
+      ],
+      "min_cpu_speedup": 0.33022223943173146,
+      "max_cpu_speedup": 1.232483467124468
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.791991050045873,
+      "median_95_interval": [
+        6.41572075402895,
+        39.630410981770694
+      ],
+      "min_cpu_speedup": 3.996290056723776,
+      "max_cpu_speedup": 59.67021714520943
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 12.577341328170517,
+      "median_95_interval": [
+        7.702180849447444,
+        53.331387499202194
+      ],
+      "min_cpu_speedup": 4.669712545526989,
+      "max_cpu_speedup": 125.23864633024579
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9840280132488322,
+      "median_95_interval": [
+        0.933044269270361,
+        1.5412260642985876
+      ],
+      "min_cpu_speedup": 0.9186283925006081,
+      "max_cpu_speedup": 3.273746902270944
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9996131226393528,
+      "median_95_interval": [
+        0.7437521233050666,
+        1.0640756394739979
+      ],
+      "min_cpu_speedup": 0.48097042791998196,
+      "max_cpu_speedup": 4.9667561404252645
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0197202955616078,
+      "median_95_interval": [
+        0.7995376830533314,
+        1.0467088772479658
+      ],
+      "min_cpu_speedup": 0.3823927288674697,
+      "max_cpu_speedup": 1.5171472593009276
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9765298229361441,
+      "median_95_interval": [
+        0.8606108932992286,
+        1.003012262308495
+      ],
+      "min_cpu_speedup": 0.6743546271817685,
+      "max_cpu_speedup": 1.4406482431814776
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9447172045493183,
+      "median_95_interval": [
+        0.8508393507736697,
+        1.2023452685993417
+      ],
+      "min_cpu_speedup": 0.58137467383117,
+      "max_cpu_speedup": 1.4009540598850163
+    },
+    {
+      "dataset": "blame.c",
+      "bytes": 86296,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0434006981800579,
+      "median_95_interval": [
+        0.9180671565523222,
+        1.1614002589331616
+      ],
+      "min_cpu_speedup": 0.5848406519802677,
+      "max_cpu_speedup": 1.261709071871365
+    },
+    {
+      "dataset": "apply.c:lines",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 5163,
+      "median_cpu_speedup": 0.947231223554265,
+      "median_95_interval": [
+        0.9135552462291271,
+        1.0019493013540322
+      ],
+      "min_cpu_speedup": 0.7286364178146454,
+      "max_cpu_speedup": 1.2711983523600894
+    },
+    {
+      "dataset": "apply.c:lines",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 5163,
+      "median_cpu_speedup": 0.9970652255724011,
+      "median_95_interval": [
+        0.9154639404739787,
+        1.0787024622403731
+      ],
+      "min_cpu_speedup": 0.5770245754421952,
+      "max_cpu_speedup": 1.3601635647574133
+    },
+    {
+      "dataset": "apply.c:lines",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 5163,
+      "median_cpu_speedup": 1.0267205303697962,
+      "median_95_interval": [
+        0.9167219014320537,
+        1.122127220022109
+      ],
+      "min_cpu_speedup": 0.6124471520628325,
+      "max_cpu_speedup": 1.429464484750648
+    },
+    {
+      "dataset": "apply.c:tiny_lines",
+      "bytes": 3506,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1421,
+      "median_cpu_speedup": 0.865601656721787,
+      "median_95_interval": [
+        0.7617841776914234,
+        1.066821254769021
+      ],
+      "min_cpu_speedup": 0.56144554544026,
+      "max_cpu_speedup": 1.2985367417993363
+    },
+    {
+      "dataset": "apply.c:tiny_lines",
+      "bytes": 3506,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1421,
+      "median_cpu_speedup": 1.0494365091192983,
+      "median_95_interval": [
+        0.9311141186792717,
+        1.463068543088466
+      ],
+      "min_cpu_speedup": 0.7325085456653124,
+      "max_cpu_speedup": 1.9736190706034156
+    },
+    {
+      "dataset": "apply.c:tiny_lines",
+      "bytes": 3506,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1421,
+      "median_cpu_speedup": 1.3320640209025503,
+      "median_95_interval": [
+        1.012597646302794,
+        1.4757807618571688
+      ],
+      "min_cpu_speedup": 0.8080882300257882,
+      "max_cpu_speedup": 2.6058957185975964
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0253676693958607,
+      "median_95_interval": [
+        0.6195415479206489,
+        1.231903659703354
+      ],
+      "min_cpu_speedup": 0.33903933694357463,
+      "max_cpu_speedup": 2.7892399615944288
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 19.62992608831638,
+      "median_95_interval": [
+        5.695525017032519,
+        28.846869140022314
+      ],
+      "min_cpu_speedup": 3.615055551991277,
+      "max_cpu_speedup": 54.3891841170444
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 19.11408861834491,
+      "median_95_interval": [
+        8.084588946681615,
+        25.967812896167956
+      ],
+      "min_cpu_speedup": 1.296071905525397,
+      "max_cpu_speedup": 48.87975117851888
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.2221101814447541,
+      "median_95_interval": [
+        0.4944258154422332,
+        1.629897124586563
+      ],
+      "min_cpu_speedup": 0.3445820082949973,
+      "max_cpu_speedup": 3.3003534500949567
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.417898624745472,
+      "median_95_interval": [
+        7.874617816917971,
+        29.13752328710412
+      ],
+      "min_cpu_speedup": 2.6385491738161067,
+      "max_cpu_speedup": 31.933037104123624
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 13.172566069373456,
+      "median_95_interval": [
+        5.631788165220769,
+        22.852666788616823
+      ],
+      "min_cpu_speedup": 1.9426241411417653,
+      "max_cpu_speedup": 29.600600005660432
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0281247346570443,
+      "median_95_interval": [
+        0.7366526240841849,
+        1.1518366533296118
+      ],
+      "min_cpu_speedup": 0.3279907931589645,
+      "max_cpu_speedup": 1.5716093273912934
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1086527697792414,
+      "median_95_interval": [
+        0.8850507394987411,
+        1.3738697990669795
+      ],
+      "min_cpu_speedup": 0.2681105656947307,
+      "max_cpu_speedup": 1.5024958835892972
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1370104309372222,
+      "median_95_interval": [
+        0.7683821633391565,
+        1.5051461069931082
+      ],
+      "min_cpu_speedup": 0.32307742156432745,
+      "max_cpu_speedup": 3.2349181256575577
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9069387781527447,
+      "median_95_interval": [
+        0.7131783062378574,
+        1.0260106131473203
+      ],
+      "min_cpu_speedup": 0.274958204258567,
+      "max_cpu_speedup": 3.2196983582288268
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 26.781039484327923,
+      "median_95_interval": [
+        14.484817283439142,
+        46.21968122319446
+      ],
+      "min_cpu_speedup": 9.453479102607904,
+      "max_cpu_speedup": 53.52598256366689
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 29.526495451072513,
+      "median_95_interval": [
+        15.062400233955183,
+        47.20279070336242
+      ],
+      "min_cpu_speedup": 14.355283036085453,
+      "max_cpu_speedup": 63.7697807435653
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8682485767585308,
+      "median_95_interval": [
+        0.6782625634832735,
+        1.228930622088893
+      ],
+      "min_cpu_speedup": 0.19586303337728364,
+      "max_cpu_speedup": 1.6649650190165077
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8090530035054373,
+      "median_95_interval": [
+        0.5754161580890873,
+        1.253940652843199
+      ],
+      "min_cpu_speedup": 0.11282400467098193,
+      "max_cpu_speedup": 1.4937296850260384
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.7980382410412342,
+      "median_95_interval": [
+        0.5832049219223413,
+        1.1606706290362492
+      ],
+      "min_cpu_speedup": 0.15587192861393626,
+      "max_cpu_speedup": 4.069822996715205
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9499742120168685,
+      "median_95_interval": [
+        0.7759582458451828,
+        1.0979820997880623
+      ],
+      "min_cpu_speedup": 0.7482543231590715,
+      "max_cpu_speedup": 1.982255128725243
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.115227604731777,
+      "median_95_interval": [
+        0.7888258004123485,
+        1.3759326481940866
+      ],
+      "min_cpu_speedup": 0.41119577249437766,
+      "max_cpu_speedup": 4.818142793993382
+    },
+    {
+      "dataset": "apply.c",
+      "bytes": 137839,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0966728039929097,
+      "median_95_interval": [
+        0.9314333811855602,
+        1.7732044933621456
+      ],
+      "min_cpu_speedup": 0.5355227364114852,
+      "max_cpu_speedup": 2.4306370679398137
+    },
+    {
+      "dataset": "diff.c:lines",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 7391,
+      "median_cpu_speedup": 0.9956217911653344,
+      "median_95_interval": [
+        0.963156014607657,
+        1.057162351533919
+      ],
+      "min_cpu_speedup": 0.6951892887743901,
+      "max_cpu_speedup": 1.6113883618224092
+    },
+    {
+      "dataset": "diff.c:lines",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 7391,
+      "median_cpu_speedup": 0.9584232073838297,
+      "median_95_interval": [
+        0.7179993265932177,
+        1.0623722763421535
+      ],
+      "min_cpu_speedup": 0.4816903911133706,
+      "max_cpu_speedup": 1.3503509629653263
+    },
+    {
+      "dataset": "diff.c:lines",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 7391,
+      "median_cpu_speedup": 1.0255034649437524,
+      "median_95_interval": [
+        0.7852713485013422,
+        1.0603571514074837
+      ],
+      "min_cpu_speedup": 0.4587801314909649,
+      "max_cpu_speedup": 1.0711627198414302
+    },
+    {
+      "dataset": "diff.c:tiny_lines",
+      "bytes": 4614,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1956,
+      "median_cpu_speedup": 0.9993427932591294,
+      "median_95_interval": [
+        0.8834384187868581,
+        1.1733781454940857
+      ],
+      "min_cpu_speedup": 0.5275812647509964,
+      "max_cpu_speedup": 1.5306712585391316
+    },
+    {
+      "dataset": "diff.c:tiny_lines",
+      "bytes": 4614,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1956,
+      "median_cpu_speedup": 1.0464182656622423,
+      "median_95_interval": [
+        0.9787609114928818,
+        1.1422749030456845
+      ],
+      "min_cpu_speedup": 0.5290916633680764,
+      "max_cpu_speedup": 1.1927100037527123
+    },
+    {
+      "dataset": "diff.c:tiny_lines",
+      "bytes": 4614,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1956,
+      "median_cpu_speedup": 1.080115479801115,
+      "median_95_interval": [
+        1.0021443875139862,
+        1.1404732869348304
+      ],
+      "min_cpu_speedup": 0.4509131735577764,
+      "max_cpu_speedup": 1.8551851191206146
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.012079918448446,
+      "median_95_interval": [
+        0.9405530965697102,
+        1.040989938499193
+      ],
+      "min_cpu_speedup": 0.6989274162238556,
+      "max_cpu_speedup": 1.206453744701755
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "alnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.09367025732817,
+      "median_95_interval": [
+        6.761483588491094,
+        9.651886882112548
+      ],
+      "min_cpu_speedup": 5.807810348935331,
+      "max_cpu_speedup": 10.0619907645135
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "alnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.229135491632423,
+      "median_95_interval": [
+        7.028704323588741,
+        9.665790602183904
+      ],
+      "min_cpu_speedup": 5.672981248731,
+      "max_cpu_speedup": 12.275951510734306
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.014666282996652,
+      "median_95_interval": [
+        0.8956263795386605,
+        1.079904516589649
+      ],
+      "min_cpu_speedup": 0.5330680442521365,
+      "max_cpu_speedup": 1.2182378783857954
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "nonalnum",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.953918817682602,
+      "median_95_interval": [
+        8.367374652311817,
+        9.907693063719966
+      ],
+      "min_cpu_speedup": 7.243644194944876,
+      "max_cpu_speedup": 36.53343690943451
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "nonalnum",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 8.691646835732605,
+      "median_95_interval": [
+        7.849176615798585,
+        10.647614954156012
+      ],
+      "min_cpu_speedup": 7.471055749489103,
+      "max_cpu_speedup": 58.57181821485681
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8547906211783394,
+      "median_95_interval": [
+        0.7334767588589396,
+        1.2204897254173048
+      ],
+      "min_cpu_speedup": 0.6838160106233176,
+      "max_cpu_speedup": 1.4464758340253583
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "count",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8078559660272956,
+      "median_95_interval": [
+        0.6962957510067894,
+        1.2394117557205266
+      ],
+      "min_cpu_speedup": 0.3859561815326243,
+      "max_cpu_speedup": 1.5754165579783146
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "count",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9845304027731779,
+      "median_95_interval": [
+        0.8467541988641666,
+        1.0995679642825227
+      ],
+      "min_cpu_speedup": 0.3034007025697141,
+      "max_cpu_speedup": 1.416369930731606
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.8525056119209292,
+      "median_95_interval": [
+        0.3348829318029648,
+        3.0456846286257617
+      ],
+      "min_cpu_speedup": 0.11858904278761807,
+      "max_cpu_speedup": 30.907761872721995
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 41.0293010126163,
+      "median_95_interval": [
+        10.9678523917852,
+        63.48410809791956
+      ],
+      "min_cpu_speedup": 0.3173198068227919,
+      "max_cpu_speedup": 317.4211374339291
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "filter",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 44.35367435532657,
+      "median_95_interval": [
+        10.943541797611566,
+        59.05794658862825
+      ],
+      "min_cpu_speedup": 1.4594778181383241,
+      "max_cpu_speedup": 92.48622076685112
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.1058950542065635,
+      "median_95_interval": [
+        0.45656411733656965,
+        2.1213256098342987
+      ],
+      "min_cpu_speedup": 0.09429116873643863,
+      "max_cpu_speedup": 5.331491095202225
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "digit",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.5904436854789238,
+      "median_95_interval": [
+        0.16836960363840786,
+        1.1340515499420531
+      ],
+      "min_cpu_speedup": 0.06686955706911377,
+      "max_cpu_speedup": 6.057769132290414
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "digit",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.548625344517572,
+      "median_95_interval": [
+        0.16336657881305874,
+        1.271163601203576
+      ],
+      "min_cpu_speedup": 0.06486167286751442,
+      "max_cpu_speedup": 4.660588400869911
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "checked",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9524093279162729,
+      "median_95_interval": [
+        0.6749565180874257,
+        1.1444734164574826
+      ],
+      "min_cpu_speedup": 0.3538344595340343,
+      "max_cpu_speedup": 8.801753657138809
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "up",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 0.9242808199017232,
+      "median_95_interval": [
+        0.724521766154749,
+        1.5918058666756503
+      ],
+      "min_cpu_speedup": 0.23880756998367333,
+      "max_cpu_speedup": 3.8508035682323594
+    },
+    {
+      "dataset": "diff.c",
+      "bytes": 208833,
+      "kernel": "blame",
+      "reference": "checked",
+      "variant": "flags",
+      "pairs": 12,
+      "records": 1,
+      "median_cpu_speedup": 1.0503932310585835,
+      "median_95_interval": [
+        0.6999157135204171,
+        1.668844213736876
+      ],
+      "min_cpu_speedup": 0.43750412909012754,
+      "max_cpu_speedup": 2.058296900554505
+    }
+  ]
+}

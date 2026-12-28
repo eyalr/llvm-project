@@ -1,0 +1,30 @@
+adaptive
+PASS 79620 first-byte and merged-bounds comparisons
+Passed 805571 early-exit comparisons across 6 byte classes
+haswell Passed 86368 case/pattern combinations across 16 classes
+skylake-avx512 Passed 86368 case/pattern combinations across 16 classes
+Passed 65600 call-buffer overlap/disjoint cases
+git_blank_bounded: rounded VF32, untagged wide load and byte freeze
+jsonb_text_bounded: rounded VF32, untagged wide load and byte freeze
+Git 32514 and JSONB 32514 guarded differential cases passed
+IR: all 32 LE cases fold with the expected zero flag; all 32 BE cases stay vector.
+IR regression: LE and BE passes confirmed, including the poison and use-count exclusions.
+i8 masks=256 calls=2048
+i16 masks=65536 calls=524288
+i32 masks=50130 calls=401040
+i64 masks=50258 calls=402064
+
+packing
+PASS 79620 first-byte and merged-bounds comparisons
+Passed 805571 early-exit comparisons across 6 byte classes
+haswell Passed 86368 case/pattern combinations across 16 classes
+skylake-avx512 Passed 86368 case/pattern combinations across 16 classes
+Passed 65600 call-buffer overlap/disjoint cases
+
+pair
+PASS 79620 first-byte and merged-bounds comparisons
+Passed 805571 early-exit comparisons across 6 byte classes
+haswell Passed 86368 case/pattern combinations across 16 classes
+skylake-avx512 Passed 86368 case/pattern combinations across 16 classes
+Passed 65600 call-buffer overlap/disjoint cases
+
