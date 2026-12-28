@@ -9161,6 +9161,8 @@ struct ByteScan {
   unsigned Trigger;
   unsigned Follower;
   SmallVector<ByteScanCounter, 12> Counters;
+  std::array<Use *, 2> BaseUses;
+  std::array<Use *, 2> LengthUses;
 };
 
 constexpr unsigned MaxByteScanBlocks = 24;
@@ -9285,6 +9287,8 @@ public:
     return Guard && FollowerTest;
   }
 
+  Use &getGuardLengthUse() const { return Guard->getOperandUse(1); }
+
   std::optional<ByteScanStep> step(unsigned Byte, bool HasNext,
                                    bool FollowerMatches) {
     ByteScanStep Step;
@@ -9348,7 +9352,7 @@ public:
   }
 };
 
-static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
+static std::optional<ByteScan> matchByteScan(Loop &L) {
   BasicBlock *Header = L.getHeader();
   auto *Switch = dyn_cast<SwitchInst>(Header->getTerminator());
   if (!Switch || !Switch->getCondition()->getType()->isIntegerTy(8) ||
@@ -9421,14 +9425,10 @@ static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
   Value *Base = CurrentGEP->getPointerOperand();
   if (!Index || Index->getParent() != Header ||
       !Index->getType()->isIntegerTy(64) || !L.isLoopInvariant(Base) ||
-      LatchTest->getOperand(0) != Index->getIncomingValueForBlock(Latch) ||
-      !isGuaranteedNotToBeUndefOrPoison(Base, nullptr, Preheader->getTerminator(),
-                                        &DT) ||
-      !isGuaranteedNotToBeUndefOrPoison(Length, nullptr,
-                                        Preheader->getTerminator(), &DT))
+      LatchTest->getOperand(0) != Index->getIncomingValueForBlock(Latch))
     return std::nullopt;
 
-  ByteScan Scan{Index, Base, Length, 0, 0, {}};
+  ByteScan Scan{Index, Base, Length, 0, 0, {}, {}, {}};
   for (PHINode &Phi : Header->phis()) {
     auto *Seed = dyn_cast<ConstantInt>(Phi.getIncomingValueForBlock(Preheader));
     if (!Seed || !Seed->isZero())
@@ -9444,6 +9444,7 @@ static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
     return std::nullopt;
 
   LoadInst *Lookahead = nullptr;
+  GetElementPtrInst *LookaheadGEP = nullptr;
   BinaryOperator *NextIndex = nullptr;
   // Any extra load must also be a byte load, from the same base at Index + 1.
   unsigned NumInstructions = 0;
@@ -9464,6 +9465,7 @@ static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
           NextIndex->getOperand(0) != Index)
         return std::nullopt;
       Lookahead = Load;
+      LookaheadGEP = GEP;
     }
   }
   if (!Lookahead)
@@ -9529,6 +9531,9 @@ static std::optional<ByteScan> matchByteScan(Loop &L, DominatorTree &DT) {
       if ((Dependencies[I] & (1u << J)) &&
           (Counter.Singles != Source.Singles || Counter.Pair != Source.Pair))
         return std::nullopt;
+  Scan.BaseUses = {&CurrentGEP->getOperandUse(0),
+                   &LookaheadGEP->getOperandUse(0)};
+  Scan.LengthUses = {&Proof.getGuardLengthUse(), &LatchTest->getOperandUse(1)};
   return Scan;
 }
 
@@ -9566,9 +9571,12 @@ struct ByteScanClass {
   SmallVector<ByteScanRange, 8> Ranges;
   SmallVector<unsigned, 4> Sum;
   bool Invert = false;
+  bool ReusesPairMask = false;
 };
 
-static SmallVector<ByteScanClass, 8> planByteScanClasses(const ByteScan &Scan) {
+static SmallVector<ByteScanClass, 8>
+planByteScanClasses(const ByteScan &Scan,
+                    std::optional<unsigned> ExtraByte = std::nullopt) {
   SmallVector<APInt, 8> Classes;
   for (const ByteScanCounter &Counter : Scan.Counters)
     if (!is_contained(Classes, Counter.Singles))
@@ -9578,6 +9586,13 @@ static SmallVector<ByteScanClass, 8> planByteScanClasses(const ByteScan &Scan) {
   });
 
   SmallVector<ByteScanClass, 8> Plan;
+  if (ExtraByte) {
+    APInt Singleton = APInt::getOneBitSet(256, *ExtraByte);
+    if (is_contained(Classes, Singleton))
+      return {};
+    Plan.push_back({Singleton, {{*ExtraByte, *ExtraByte + 1}}, {}, false, true});
+  }
+  bool UsesExtraByte = false;
   for (const APInt &Bytes : Classes) {
     auto Ranges = getByteScanRanges(Bytes);
     auto Complement = getByteScanRanges(~Bytes);
@@ -9590,19 +9605,27 @@ static SmallVector<ByteScanClass, 8> planByteScanClasses(const ByteScan &Scan) {
     // using their totals outside the vector loop. Try the largest sets first.
     APInt Remaining = ~Bytes;
     for (unsigned I = Plan.size() - 1; I != 0 && !Remaining.isZero(); --I) {
-      const APInt &Part = Plan[I - 1].Bytes;
+      const ByteScanClass &Candidate = Plan[I - 1];
+      // Prefer all existing totals. The optional singleton is only useful
+      // when it avoids materializing a class with several ranges.
+      if (Candidate.ReusesPairMask && Class.Ranges.size() < 2)
+        break;
+      const APInt &Part = Candidate.Bytes;
       if (Part.isZero() || (Part & Remaining) != Part)
         continue;
       Class.Sum.push_back(I - 1);
       Remaining ^= Part;
     }
     if (Remaining.isZero()) {
+      UsesExtraByte |= ExtraByte && is_contained(Class.Sum, 0u);
       Class.Ranges.clear();
       Class.Invert = true;
     } else {
       Class.Sum.clear();
     }
   }
+  if (ExtraByte && !UsesExtraByte)
+    return {};
   return Plan;
 }
 
@@ -9629,9 +9652,29 @@ static bool canLowerByteScan(LLVMContext &Ctx, const TargetTransformInfo &TTI,
   // population counts used to update the individual byte classes.
   InstructionCost Cost = Load + 2 * MaskCast + Popcount + Add + 7;
   for (const ByteScanClass &Class : Classes)
-    if (!Class.Ranges.empty())
-      Cost += getByteScanRangeCost(Class.Ranges) + MaskCast + Popcount + Add;
+    if (!Class.Ranges.empty()) {
+      Cost += Popcount + Add;
+      if (!Class.ReusesPairMask)
+        Cost += getByteScanRangeCost(Class.Ranges) + MaskCast;
+    }
   return Cost <= ByteScanWidth + ByteScanWidth / 2;
+}
+
+static SmallVector<ByteScanClass, 8>
+selectByteScanClasses(const ByteScan &Scan, LLVMContext &Ctx,
+                      const TargetTransformInfo &TTI) {
+  auto Classes = planByteScanClasses(Scan);
+  if (canLowerByteScan(Ctx, TTI, Classes))
+    return Classes;
+
+  // Preserve the standard plan when it is already profitable. Otherwise
+  // try a singleton total using one of the pair masks we already compute.
+  for (unsigned Byte : {Scan.Trigger, Scan.Follower}) {
+    Classes = planByteScanClasses(Scan, Byte);
+    if (!Classes.empty() && canLowerByteScan(Ctx, TTI, Classes))
+      return Classes;
+  }
+  return {};
 }
 
 // Padding may only add lanes that contribute to no materialized mask.
@@ -9678,6 +9721,22 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
   Instruction *OldBranch = Check->getTerminator();
   IRBuilder<> B(OldBranch);
   B.SetCurrentDebugLocation(Loc);
+  // The first scalar iteration unconditionally loads through Base at index
+  // zero and reaches the latch branch on Length. Poison at either use, or
+  // dereferencing an undef pointer, is UB. Fix any undef choices for the
+  // bounds checks and both loops, keeping the existing widened load guards.
+  auto FreezeInvariant = [&](Value *V, ArrayRef<Use *> Uses, StringRef Name) {
+    if (isGuaranteedNotToBeUndefOrPoison(V, nullptr, OldBranch, &DT))
+      return V;
+    Value *Frozen = B.CreateFreeze(V, Name);
+    for (Use *U : Uses)
+      U->set(Frozen);
+    return Frozen;
+  };
+  Value *Base = FreezeInvariant(Scan.Base, Scan.BaseUses, "byte.scan.base");
+  Value *Length =
+      FreezeInvariant(Scan.Length, Scan.LengthUses, "byte.scan.length");
+
   auto *Zero = B.getInt32(0);
   auto *IndexZero = B.getInt64(0);
   auto *VecTy = FixedVectorType::get(B.getInt8Ty(), ByteScanWidth);
@@ -9701,13 +9760,13 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
     SeedIndex = Seed;
 
     B.SetInsertPoint(Entry);
-    B.CreateCondBr(B.CreateICmpUGT(Scan.Length, B.getInt64(ByteScanWidth)),
+    B.CreateCondBr(B.CreateICmpUGT(Length, B.getInt64(ByteScanWidth)),
                    LoadFull, Partial);
     B.SetInsertPoint(Partial);
-    B.CreateCondBr(B.CreateICmpUGT(Scan.Length, B.getInt64(16)), LoadSixteen,
+    B.CreateCondBr(B.CreateICmpUGT(Length, B.getInt64(16)), LoadSixteen,
                    LoadEight);
     B.SetInsertPoint(LoadFull);
-    SeedBytes->addIncoming(B.CreateAlignedLoad(VecTy, Scan.Base, Align(1)),
+    SeedBytes->addIncoming(B.CreateAlignedLoad(VecTy, Base, Align(1)),
                            LoadFull);
     Seed->addIncoming(IndexZero, LoadFull);
     B.CreateBr(VectorPH);
@@ -9719,7 +9778,7 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
          {std::pair{LoadEight, 8u}, std::pair{LoadSixteen, 16u}}) {
       B.SetInsertPoint(Load);
       auto *Ty = FixedVectorType::get(B.getInt8Ty(), Width);
-      Value *Bytes = B.CreateAlignedLoad(Ty, Scan.Base, Align(1));
+      Value *Bytes = B.CreateAlignedLoad(Ty, Base, Align(1));
       Constant *Fill =
           ConstantVector::getSplat(ElementCount::getFixed(Width),
                                    B.getInt8(*Padding));
@@ -9737,7 +9796,7 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
   // Use the signed comparison to keep widened accesses on the nonnegative
   // side of the pointer's signed index range.
   Value *Vectorize = B.CreateICmpSGT(
-      Scan.Length, B.getInt64(Padding ? 8 : ByteScanWidth));
+      Length, B.getInt64(Padding ? 8 : ByteScanWidth));
   B.CreateCondBr(Vectorize, Entry, ScalarPH);
   OldBranch->eraseFromParent();
 
@@ -9766,7 +9825,7 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
     BytePhi->addIncoming(SeedBytes, VectorPH);
     Loaded = BytePhi;
   } else {
-    Value *Address = B.CreateGEP(B.getInt8Ty(), Scan.Base, Index);
+    Value *Address = B.CreateGEP(B.getInt8Ty(), Base, Index);
     Loaded = B.CreateAlignedLoad(VecTy, Address, Align(1));
   }
   Value *Bytes = B.CreateFreeze(Loaded, "byte.scan.bytes");
@@ -9828,10 +9887,10 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
   Value *NextIndex = B.CreateAdd(Index, B.getInt64(ByteScanWidth));
   Index->addIncoming(NextIndex, Latch);
   Value *AfterNextBlock = B.CreateAdd(NextIndex, B.getInt64(ByteScanWidth));
-  B.CreateCondBr(B.CreateICmpULT(AfterNextBlock, Scan.Length), Latch, Exit);
+  B.CreateCondBr(B.CreateICmpULT(AfterNextBlock, Length), Latch, Exit);
   if (BytePhi) {
     B.SetInsertPoint(Latch);
-    Value *Address = B.CreateGEP(B.getInt8Ty(), Scan.Base, NextIndex);
+    Value *Address = B.CreateGEP(B.getInt8Ty(), Base, NextIndex);
     BytePhi->addIncoming(B.CreateAlignedLoad(VecTy, Address, Align(1)), Latch);
     B.CreateBr(Body);
   }
@@ -10002,9 +10061,9 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
       TTI->isTypeLegal(FixedVectorType::get(Type::getInt8Ty(F->getContext()),
                                             ByteScanWidth))) {
-    if (auto Scan = matchByteScan(*L, *DT)) {
-      auto Classes = planByteScanClasses(*Scan);
-      if (canLowerByteScan(F->getContext(), *TTI, Classes)) {
+    if (auto Scan = matchByteScan(*L)) {
+      auto Classes = selectByteScanClasses(*Scan, F->getContext(), *TTI);
+      if (!Classes.empty()) {
         lowerByteScan(*Scan, *L, *LI, *DT, *SE, Classes, Opts, *ORE);
         ++LoopsVectorized;
         return true;

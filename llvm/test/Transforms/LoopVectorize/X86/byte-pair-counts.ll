@@ -1,11 +1,14 @@
 ; RUN: opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-scev-strict -passes='require<scalar-evolution>,loop-vectorize,verify<domtree>,verify<loops>,verify<scalar-evolution>,verify' -S %s | FileCheck %s
-; RUN: opt -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64 -passes=loop-vectorize -S %s | FileCheck %s --check-prefix=SCALAR
-; RUN: sed 's/load i8, ptr %next.byte.ptr/load volatile i8, ptr %next.byte.ptr/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
 ; RUN: sed 's/add i32 %acc.pair, 1/add nuw i32 %acc.pair, 1/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
 ; RUN: sed 's/icmp eq i8 %next.byte, 43/icmp eq i8 %next.byte, -109/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
 ; RUN: sed 's/br i1 %have.second, label %lookahead, label %count.other/br label %lookahead/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
 ; RUN: sed 's/\[ %acc.copy, %count.other \]/[ %other, %count.other ]/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
-; RUN: sed 's/!llvm.loop !0$/!llvm.loop !1/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
+; RUN: sed 's/ptr noundef %base, i64 noundef %length/ptr %base, i64 %length/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-scev-strict -passes='require<scalar-evolution>,loop-vectorize,verify<domtree>,verify<loops>,verify<scalar-evolution>,verify' -S | FileCheck %s --check-prefix=FROZEN
+; RUN: sed 's/ptr noundef %base, i64 noundef %length/ptr %base, i64 noundef %length/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=ONLY-BASE
+; RUN: sed 's/ptr noundef %base, i64 noundef %length/ptr noundef %base, i64 %length/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=ONLY-LENGTH
+; RUN: sed 's/noundef //g' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64 -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
+; RUN: sed -e 's/noundef //g' -e 's/load i8, ptr %next.byte.ptr/load volatile i8, ptr %next.byte.ptr/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
+; RUN: sed -e 's/noundef //g' -e 's/!llvm.loop !0$/!llvm.loop !1/' %s | opt -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -passes=loop-vectorize -S | FileCheck %s --check-prefix=SCALAR
 
 ; Narrow vector chunks are padded on the low end. This keeps the last
 ; actual byte in lane 31 so a trailing trigger can be replayed in the tail.
@@ -41,7 +44,43 @@
 ; CHECK: byte.scan.scalar.ph:
 ; CHECK-NEXT: %byte.scan.resume = phi i64 [ 0, %preheader ], [ [[RESUME]], %byte.scan.vector.exit ]
 ; CHECK: switch i8
+; Freeze only in the preheader. The zero-length branch must keep its
+; original operand, and all vector loads and scalar-tail uses share the
+; selected base and length.
+; FROZEN-LABEL: define i32 @count_short_bytes(
+; FROZEN: entry:
+; FROZEN-NEXT: %has.bytes = icmp ne i64 %length, 0
+; FROZEN-NEXT: br i1 %has.bytes, label %preheader, label %exit
+; FROZEN: preheader:
+; FROZEN-DAG: [[BASE:%.*]] = freeze ptr %base
+; FROZEN-DAG: [[LENGTH:%.*]] = freeze i64 %length
+; FROZEN: icmp sgt i64 [[LENGTH]], 8
+; FROZEN: icmp ult i64 {{%.*}}, [[LENGTH]]
+; FROZEN: icmp ugt i64 [[LENGTH]], 32
+; FROZEN: icmp ugt i64 [[LENGTH]], 16
+; FROZEN: load <32 x i8>, ptr [[BASE]], align 1
+; FROZEN: load <8 x i8>, ptr [[BASE]], align 1
+; FROZEN: load <16 x i8>, ptr [[BASE]], align 1
+; FROZEN: getelementptr i8, ptr [[BASE]], i64
+; FROZEN: header:
+; FROZEN: %current.ptr = getelementptr inbounds i8, ptr [[BASE]], i64 %index
+; FROZEN: %have.second = icmp ult i64 %next.byte.index, [[LENGTH]]
+; FROZEN: %next.byte.ptr = getelementptr inbounds i8, ptr [[BASE]], i64 %next.byte.index
+; FROZEN: %more = icmp ult i64 %next, [[LENGTH]]
+
+; ONLY-BASE-LABEL: define i32 @count_short_bytes(
+; ONLY-BASE: preheader:
+; ONLY-BASE-NEXT: freeze ptr %base
+; ONLY-BASE-NEXT: icmp sgt i64 %length, 8
+
+; ONLY-LENGTH-LABEL: define i32 @count_short_bytes(
+; ONLY-LENGTH: preheader:
+; ONLY-LENGTH-NEXT: [[LENGTH:%.*]] = freeze i64 %length
+; ONLY-LENGTH-NEXT: icmp sgt i64 [[LENGTH]], 8
+; ONLY-LENGTH: load <32 x i8>, ptr %base, align 1
+
 ; SCALAR-LABEL: define i32 @count_short_bytes(
+; SCALAR-NOT: freeze
 ; SCALAR-NOT: byte.scan.vector.
 ; SCALAR: ret i32
 define i32 @count_short_bytes(ptr noundef %base, i64 noundef %length) {
