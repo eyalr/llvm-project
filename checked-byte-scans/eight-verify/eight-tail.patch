@@ -1,0 +1,352 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index b07509d..ee954b9 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -964,6 +964,9 @@ private:
+   /// If partial alias masking is enabled/disabled or not decided.
+   AliasMaskingStatus PartialAliasMaskingStatus = AliasMaskingStatus::NotDecided;
+ 
++  /// The table lookup that must be eliminated to use the wider byte count VF.
++  const LoadInst *WiderByteCountTableLoad = nullptr;
++
+   /// A map holding scalar costs for different vectorization factors. The
+   /// presence of a cost for an instruction in the mapping indicates that the
+   /// instruction will be scalarized when vectorizing with the associated
+@@ -2430,6 +2433,12 @@ void LoopVectorizationCostModel::collectLoopUniforms(ElementCount VF) {
+   Uniforms[VF].insert_range(Worklist);
+ }
+ 
++static const LoadInst *
++matchByteCountTableLoad(const Loop &L, const LoopVectorizationLegality &Legal,
++                        const TargetTransformInfo &TTI, ElementCount VF);
++
++static constexpr ElementCount WiderByteCountVF = ElementCount::getFixed(8);
++
+ FixedScalableVFPair
+ LoopVectorizationCostModel::computeMaxVF(ElementCount UserVF, unsigned UserIC) {
+   // Make sure once we return PartialAliasMaskingStatus is not "NotDecided".
+@@ -2490,9 +2499,30 @@ LoopVectorizationCostModel::computeMaxVF(ElementCount UserVF, unsigned UserIC) {
+          "No cost-modeling decisions should have been taken at this point");
+ 
+   switch (EpilogueLoweringStatus) {
+-  case CM_EpilogueAllowed:
+-    return Config.computeFeasibleMaxVF(MaxTC, UserVF, UserIC, false,
+-                                       requiresScalarEpilogue(true));
++  case CM_EpilogueAllowed: {
++    bool RequiresScalarEpilogue = requiresScalarEpilogue(true);
++    auto MaxVFs = Config.computeFeasibleMaxVF(MaxTC, UserVF, UserIC, false,
++                                             RequiresScalarEpilogue);
++    uint64_t MinTC = WiderByteCountVF.getFixedValue() *
++                         std::max<uint64_t>(UserIC, 1) +
++                     RequiresScalarEpilogue;
++    // A byte count can benefit from doubling the VF even if its accumulator
++    // must be split across two registers. The wider plan must eliminate the
++    // table lookup and win the usual cost comparison.
++    if (!UserVF && !Config.OptForSize && !TheFunction->hasOptSize() &&
++        Opts.vectorizer_maximize_bandwidth != BoolOrDefault::False &&
++        MaxVFs.FixedVF == WiderByteCountVF.divideCoefficientBy(2) &&
++        !MaxVFs.ScalableVF && (!MaxTC || MaxTC >= MinTC) &&
++        TTI.getRegisterBitWidth(TTI::RGK_FixedWidthVector) ==
++            TypeSize::getFixed(256) &&
++        Legal->isSafeForAnyVectorWidth()) {
++      WiderByteCountTableLoad =
++          matchByteCountTableLoad(*TheLoop, *Legal, TTI, WiderByteCountVF);
++      if (WiderByteCountTableLoad)
++        MaxVFs.FixedVF = WiderByteCountVF;
++    }
++    return MaxVFs;
++  }
+   case CM_EpilogueNotAllowedFoldTail:
+     [[fallthrough]];
+   case CM_EpilogueNotNeededFoldTail:
+@@ -3172,6 +3202,12 @@ std::unique_ptr<VPlan> LoopVectorizationPlanner::selectBestEpiloguePlan(
+   VectorizationFactor Result = VectorizationFactor::Disabled();
+   VPlan *BestPlan = nullptr;
+   for (auto &NextVF : ProfitableVFs) {
++    // The wider byte count speeds up the main loop. Keep its narrower
++    // epilogue candidates so short inputs can still use the smaller VF.
++    if (CM->WiderByteCountTableLoad && MainLoopVF == WiderByteCountVF &&
++        NextVF.Width == WiderByteCountVF)
++      continue;
++
+     // Skip candidate VFs without a corresponding VPlan.
+     if (!hasPlanWithVF(NextVF.Width))
+       continue;
+@@ -5055,7 +5091,14 @@ void LoopVectorizationPlanner::plan(ElementCount UserVF, unsigned UserIC) {
+     CM->collectNonVectorizedAndSetWideningDecisions(VF);
+   }
+ 
+-  buildVPlans(*VPlan1, ElementCount::getFixed(1), MaxFactors.FixedVF);
++  if (CM->WiderByteCountTableLoad) {
++    // Keep the usual plans available if the wider byte count fails to lower.
++    buildVPlans(*VPlan1, ElementCount::getFixed(1),
++                MaxFactors.FixedVF.divideCoefficientBy(2));
++    buildVPlans(*VPlan1, MaxFactors.FixedVF, MaxFactors.FixedVF);
++  } else {
++    buildVPlans(*VPlan1, ElementCount::getFixed(1), MaxFactors.FixedVF);
++  }
+   buildVPlans(*VPlan1, ElementCount::getScalable(1), MaxFactors.ScalableVF);
+ 
+   LLVM_DEBUG(printPlans(dbgs()));
+@@ -6542,6 +6585,66 @@ matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP) {
+   return ByteTableAddress{Table, VariableOffsets.front().first, IndexBits};
+ }
+ 
++static const LoadInst *
++matchByteCountTableLoad(const Loop &L, const LoopVectorizationLegality &Legal,
++                        const TargetTransformInfo &TTI, ElementCount VF) {
++  using namespace llvm::PatternMatch;
++  const auto &Reductions = Legal.getReductionVars();
++  if (L.getNumBlocks() != 1 || Reductions.size() != 1)
++    return nullptr;
++
++  auto *Phi = Reductions.begin()->first;
++  const RecurrenceDescriptor &Reduction = Reductions.begin()->second;
++  if (!Phi->getType()->isIntegerTy(64) ||
++      !TTI.isLegalToVectorizeReduction(Reduction, VF) ||
++      TTI.getNumberOfParts(VectorType::get(Phi->getType(), VF)) != 2)
++    return nullptr;
++
++  Value *Condition;
++  if (!match(Reduction.getLoopExitInstr(),
++             m_c_Add(m_Specific(Phi), m_ZExt(m_Value(Condition)))) ||
++      !Condition->getType()->isIntegerTy(1))
++    return nullptr;
++
++  auto *Test = dyn_cast<ICmpInst>(Condition);
++  if (!Test || !Test->isEquality())
++    return nullptr;
++  Value *Flags = Test->getOperand(0);
++  Value *Zero = Test->getOperand(1);
++  if (match(Flags, m_ZeroInt()))
++    std::swap(Flags, Zero);
++  if (!match(Zero, m_ZeroInt()))
++    return nullptr;
++  Value *MaskedFlags;
++  if (match(Flags, m_c_And(m_Value(MaskedFlags), m_ConstantInt())))
++    Flags = MaskedFlags;
++
++  auto *TableLoad = dyn_cast<LoadInst>(Flags);
++  if (!TableLoad)
++    return nullptr;
++  auto *GEP = dyn_cast<GetElementPtrInst>(TableLoad->getPointerOperand());
++  if (!GEP)
++    return nullptr;
++  auto Address = matchByteTableAddress(TableLoad, GEP);
++  if (!Address || !isa<ZExtInst>(Address->Index))
++    return nullptr;
++  Value *Byte = Address->Index;
++  while (auto *Ext = dyn_cast<ZExtInst>(Byte))
++    Byte = Ext->getOperand(0);
++  auto *Input = dyn_cast<LoadInst>(Byte);
++  if (!Input || !L.contains(Input) || !Input->isSimple() ||
++      !Input->getType()->isIntegerTy(8) ||
++      Legal.isConsecutivePtr(Input->getType(), Input->getPointerOperand()) !=
++          1 ||
++      TTI.getNumberOfParts(VectorType::get(Input->getType(), VF)) != 1)
++    return nullptr;
++
++  for (const Instruction &I : *L.getHeader())
++    if (&I != Input && &I != TableLoad && I.mayReadOrWriteMemory())
++      return nullptr;
++  return TableLoad;
++}
++
+ // Use the ratio of continuation to early exits as a run-length estimate.
+ static uint64_t getProfiledByteScanRunLength(const CondBrInst *Br,
+                                              const Loop &L) {
+@@ -6910,8 +7013,7 @@ static void lowerByteClassificationTables(
+       if (Toggle)
+         New = Widen(Instruction::Xor, {Byte, New});
+       Root->replaceAllUsesWith(New);
+-      if (IsDeferred)
+-        LoweredByteTableLoads.insert(Load);
++      LoweredByteTableLoads.insert(Load);
+       Changed = true;
+     }
+   }
+@@ -7033,21 +7135,30 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
+                    Config.CostKind, *OrigLoop, Config.getVScaleForTuning(),
+                    DeferredByteTableLoads, LoweredByteTableLoads);
+ 
++  const LoadInst *WiderLoad =
++      Range.Start == WiderByteCountVF ? CM->WiderByteCountTableLoad : nullptr;
++  if (WiderLoad && !LoweredByteTableLoads.contains(WiderLoad))
++    return nullptr;
++
+   // A deferred lookup must be classified and removed before we can select
+   // this vector plan. The scalar plan remains available as a cost baseline.
+-  if (MustEliminateTableLoads) {
+-    if (!llvm::all_of(DeferredByteTableLoads, [&](const LoadInst *Load) {
+-          return LoweredByteTableLoads.contains(Load);
+-        }))
+-      return nullptr;
++  if (MustEliminateTableLoads &&
++      !llvm::all_of(DeferredByteTableLoads, [&](const LoadInst *Load) {
++        return LoweredByteTableLoads.contains(Load);
++      }))
++    return nullptr;
++
++  if (MustEliminateTableLoads || WiderLoad)
+     for (VPBasicBlock *VPBB : VPBlockUtils::blocksOnly<VPBasicBlock>(
+              vp_depth_first_deep(Plan->getEntry())))
+-      for (VPRecipeBase &R : *VPBB)
+-        if (R.getNumDefinedValues() == 1 &&
+-            DeferredByteTableLoads.contains(dyn_cast_if_present<LoadInst>(
+-                R.getVPSingleValue()->getUnderlyingValue())))
++      for (VPRecipeBase &R : *VPBB) {
++        if (R.getNumDefinedValues() != 1)
++          continue;
++        auto *Load = dyn_cast_if_present<LoadInst>(
++            R.getVPSingleValue()->getUnderlyingValue());
++        if (Load && (Load == WiderLoad || DeferredByteTableLoads.contains(Load)))
+           return nullptr;
+-  }
++      }
+ 
+   RUN_VPLAN_PASS(VPlanTransforms::makeMemOpWideningDecisions, *Plan, Range,
+                  RecipeBuilder, CostCtx);
+@@ -8512,14 +8623,15 @@ bool LoopVectorizePass::processLoop(Loop *L) {
+   // TODO: Also move check to be based on VPlan.
+   bool ScalarEpilogueAllowed = LVP.getCostModel().isEpilogueAllowed();
+ 
+-  // Destroy the cost model before executing any plan, so that code generation
+-  // cannot rely on cost-modeling decisions.
+-  LVP.clearCostModel();
+-
+   VPlan &BestPlan = *BestPlanPtr;
+   // Consider vectorizing the epilogue too if it's profitable.
+   std::unique_ptr<VPlan> EpiPlan =
+       LVP.selectBestEpiloguePlan(BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
++
++  // Destroy the cost model before executing any plan, so that code generation
++  // cannot rely on cost-modeling decisions.
++  LVP.clearCostModel();
++
+   bool HasBranchWeights =
+       hasBranchWeightMD(*L->getLoopLatch()->getTerminator());
+   if (EpiPlan) {
+diff --git a/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll b/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll
+new file mode 100644
+index 0000000..a61f265
+--- /dev/null
++++ b/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll
+@@ -0,0 +1,118 @@
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -vplan-verify-each -S %s | FileCheck %s
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -force-vector-width=4 -verify-each -vplan-verify-each -S %s | FileCheck %s --check-prefix=WIDTH4
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=nehalem -verify-each -vplan-verify-each -S %s | FileCheck %s --check-prefix=SSE
++; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -epilogue-vectorization-force-VF=8 -verify-each -vplan-verify-each -S %s | FileCheck %s --check-prefix=EPILOGUE8
++
++@sane_ctype = dso_local local_unnamed_addr constant <{ [128 x i8], [128 x i8] }> <{ [128 x i8] c"@@@@@@@@@AA@@A@@@@@@@@@@@@@@@@@@\01   \10   \10\10\08\10  \10 \02\02\02\02\02\02\02\02\02\02     \08 \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\08\08\80\10  \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\10\10\80 @", [128 x i8] zeroinitializer }>, align 16
++@many_ranges = internal constant <{ [8 x i8], [248 x i8] }> <{ [8 x i8] c"\00\02\00\04\00\02\00\04", [248 x i8] zeroinitializer }>, align 1
++
++; The byte comparisons fit in one vector even when the accumulator needs two.
++define i64 @count_alnum(ptr readonly %src, i64 %n) {
++; CHECK-LABEL: define i64 @count_alnum(
++; CHECK:       vector.body:
++; CHECK-NOT:     @sane_ctype
++; CHECK-COUNT-2: load <8 x i8>
++; CHECK-NOT:     @sane_ctype
++; CHECK:         icmp ult <8 x i8>
++; CHECK-NOT:     @sane_ctype
++; CHECK:       middle.block:
++; CHECK:       vec.epilog.vector.body:
++; CHECK:         phi <4 x i64>
++; CHECK:       loop:
++; CHECK:         getelementptr inbounds {{.*}}@sane_ctype
++; WIDTH4-LABEL: define i64 @count_alnum(
++; WIDTH4:       vector.body:
++; WIDTH4:         phi <4 x i64>
++; WIDTH4-NOT:     <8 x
++; WIDTH4:       ret i64
++; SSE-LABEL: define i64 @count_alnum(
++; SSE-NOT:     <8 x
++; SSE:         ret i64
++; EPILOGUE8-LABEL: define i64 @count_alnum(
++; EPILOGUE8:       vec.epilog.vector.body:
++; EPILOGUE8:         phi <8 x i64>
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %count = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %masked = and i8 %flags, 6
++  %class = icmp ne i8 %masked, 0
++  %increment = zext i1 %class to i64
++  %count.next = add i64 %count, %increment
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  ret i64 %result
++}
++
++; The extra candidate must actually replace the lookup.
++define i64 @count_many_ranges(ptr readonly %src, i64 %n) {
++; CHECK-LABEL: define i64 @count_many_ranges(
++; CHECK-NOT:     <8 x
++; CHECK:         getelementptr inbounds {{.*}}@many_ranges
++; CHECK-NOT:     <8 x
++; CHECK:         ret i64
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %count = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @many_ranges, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %masked = and i8 %flags, 6
++  %class = icmp ne i8 %masked, 0
++  %increment = zext i1 %class to i64
++  %count.next = add i64 %count, %increment
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  ret i64 %result
++}
++
++define i64 @count_optsize(ptr readonly %src, i64 %n) optsize {
++; CHECK-LABEL: define i64 @count_optsize(
++; CHECK-NOT:     <8 x
++; CHECK:         ret i64
++entry:
++  %empty = icmp eq i64 %n, 0
++  br i1 %empty, label %exit, label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %count = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
++  %byte = load i8, ptr %src.ptr, align 1
++  %index = zext i8 %byte to i64
++  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
++  %flags = load i8, ptr %table.ptr, align 1
++  %masked = and i8 %flags, 6
++  %class = icmp ne i8 %masked, 0
++  %increment = zext i1 %class to i64
++  %count.next = add i64 %count, %increment
++  %next = add nuw i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
++  ret i64 %result
++}

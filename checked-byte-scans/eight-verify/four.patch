@@ -1,0 +1,161 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index ee954b9..0903b7d 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -6743,6 +6743,29 @@ static uint64_t getProfiledByteScanRunLength(const VPInstruction &Root,
+              : 0;
+ }
+ 
++struct ByteRangeTest {
++  CmpInst::Predicate Pred;
++  unsigned Offset;
++  unsigned Bound;
++};
++
++static ByteRangeTest getByteRangeTest(ByteClassification::Range Run,
++                                     bool UseSigned) {
++  auto [Begin, End] = Run;
++  if (End == Begin + 1)
++    return {ICmpInst::ICMP_EQ, 0, Begin};
++  if (End == ByteClassification::NumBytes)
++    return {ICmpInst::ICMP_UGE, 0, Begin};
++  unsigned Width = End - Begin;
++  if (UseSigned && Begin) {
++    // Flipping both sign bits turns an unsigned comparison into a signed
++    // comparison. Absorb the input sign-bit flip into the existing offset.
++    constexpr unsigned SignBit = ByteClassification::NumBytes / 2;
++    return {ICmpInst::ICMP_SLT, Begin ^ SignBit, Width ^ SignBit};
++  }
++  return {ICmpInst::ICMP_ULT, Begin, Width};
++}
++
+ // A byte lookup can be much more expensive to vectorize than to scalarize.
+ // Replace small byte classes with comparisons in the vector plan. The scalar
+ // fallback and remainder keep the original table lookup.
+@@ -6756,7 +6779,6 @@ static void lowerByteClassificationTables(
+     return;
+ 
+   using namespace llvm::VPlanPatternMatch;
+-  constexpr unsigned NumBytes = ByteClassification::NumBytes;
+   constexpr unsigned MaxRanges = ByteClassification::MaxRanges;
+ 
+   bool Changed = false;
+@@ -6864,20 +6886,17 @@ static void lowerByteClassificationTables(
+                    : std::pair{SelectCost, false};
+       };
+ 
+-      auto RangeCost = [&](unsigned Class, ElementCount VF) -> InstructionCost {
++      auto RangeCost = [&](unsigned Class, ElementCount VF,
++                           bool UseSigned = false) -> InstructionCost {
+         auto &Runs = Ranges[Class];
+         if (Runs.size() > MaxRanges)
+           return InstructionCost::getInvalid();
+         auto *Bytes = VectorType::get(ByteTy, VF);
+         auto *Preds = CmpInst::makeCmpResultType(Bytes);
+         InstructionCost Cost = 0;
+-        for (auto [Begin, End] : Runs) {
+-          auto Pred = ICmpInst::ICMP_ULT;
+-          if (End == Begin + 1)
+-            Pred = ICmpInst::ICMP_EQ;
+-          else if (End == NumBytes)
+-            Pred = ICmpInst::ICMP_UGE;
+-          else if (Begin)
++        for (auto Run : Runs) {
++          auto [Pred, Offset, Bound] = getByteRangeTest(Run, UseSigned);
++          if (Offset)
+             Cost +=
+                 TTI.getArithmeticInstrCost(Instruction::Sub, Bytes, CostKind);
+           Cost += TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds, Pred,
+@@ -6902,12 +6921,12 @@ static void lowerByteClassificationTables(
+       bool UseMask =
+           !Ranges[Class].empty() &&
+           ResultCost(Class, VectorType::get(ByteTy, Range.Start)).second;
+-      auto IsProfitable = [&](ElementCount VF) {
++      auto IsProfitable = [&](ElementCount VF, bool UseSigned) {
+         if (IsDeferred &&
+             ProfiledRunLength < estimateElementCount(VF, VScaleForTuning))
+           return false;
+         auto *Bytes = VectorType::get(ByteTy, VF);
+-        InstructionCost Cost = RangeCost(Class, VF);
++        InstructionCost Cost = RangeCost(Class, VF, UseSigned);
+         InstructionCost PredicateCost = 0;
+         if (Classification->FoldedPredicate && !AdditionalMember) {
+           // The old plan would still perform these varying operations after
+@@ -6952,8 +6971,19 @@ static void lowerByteClassificationTables(
+         }
+         return true;
+       };
+-      if (!LoopVectorizationPlanner::getDecisionAndClampRange(IsProfitable,
+-                                                              Range))
++      enum class RangeForm { Lookup, Unsigned, Signed };
++      auto SelectForm = [&](ElementCount VF) {
++        if (IsProfitable(VF, /*UseSigned=*/false))
++          return RangeForm::Unsigned;
++        if (!IsDeferred && VF.isFixed() && Classification->FoldedPredicate &&
++            IsProfitable(VF, /*UseSigned=*/true))
++          return RangeForm::Signed;
++        return RangeForm::Lookup;
++      };
++      RangeForm Form = SelectForm(Range.Start);
++      LoopVectorizationPlanner::getDecisionAndClampRange(
++          [&](ElementCount VF) { return SelectForm(VF) == Form; }, Range);
++      if (Form == RangeForm::Lookup)
+         continue;
+ 
+       VPBuilder B(Root);
+@@ -6974,20 +7004,13 @@ static void lowerByteClassificationTables(
+       if (!Ranges[Class].empty() || Toggle)
+         Byte = Widen(Instruction::Freeze, Byte);
+       VPValue *Condition = nullptr;
+-      for (auto [Begin, End] : Ranges[Class]) {
+-        VPValue *InRange;
+-        if (End == Begin + 1) {
+-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
+-                          ICmpInst::ICMP_EQ);
+-        } else if (End == NumBytes) {
+-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
+-                          ICmpInst::ICMP_UGE);
+-        } else {
+-          VPValue *Offset =
+-              Begin ? Widen(Instruction::Sub, {Byte, Constant(Begin)}) : Byte;
+-          InRange = Widen(Instruction::ICmp, {Offset, Constant(End - Begin)},
+-                          ICmpInst::ICMP_ULT);
+-        }
++      for (auto Run : Ranges[Class]) {
++        auto [Pred, Offset, Bound] =
++            getByteRangeTest(Run, Form == RangeForm::Signed);
++        VPValue *Input =
++            Offset ? Widen(Instruction::Sub, {Byte, Constant(Offset)}) : Byte;
++        VPValue *InRange =
++            Widen(Instruction::ICmp, {Input, Constant(Bound)}, Pred);
+         Condition =
+             Condition ? Widen(Instruction::Or, {Condition, InRange}) : InRange;
+       }
+diff --git a/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll b/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll
+index a61f265..cd0dd51 100644
+--- a/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll
++++ b/llvm/test/Transforms/LoopVectorize/X86/count-byte-classification.ll
+@@ -18,12 +18,23 @@ define i64 @count_alnum(ptr readonly %src, i64 %n) {
+ ; CHECK:       middle.block:
+ ; CHECK:       vec.epilog.vector.body:
+ ; CHECK:         phi <4 x i64>
++; CHECK-NOT:     @sane_ctype
++; CHECK:         load <4 x i8>
++; CHECK:         icmp slt <4 x i8>
++; CHECK-NOT:     @sane_ctype
+ ; CHECK:       loop:
+ ; CHECK:         getelementptr inbounds {{.*}}@sane_ctype
+ ; WIDTH4-LABEL: define i64 @count_alnum(
+ ; WIDTH4:       vector.body:
+ ; WIDTH4:         phi <4 x i64>
++; WIDTH4-NOT:     @sane_ctype
++; WIDTH4:         [[BYTES:%.*]] = load <4 x i8>
++; WIDTH4:         [[FROZEN:%.*]] = freeze <4 x i8> [[BYTES]]
++; WIDTH4:         [[OFFSET:%.*]] = sub <4 x i8> [[FROZEN]], splat (i8 -80)
++; WIDTH4:         icmp slt <4 x i8> [[OFFSET]], splat (i8 -118)
++; WIDTH4-NOT:     @sane_ctype
+ ; WIDTH4-NOT:     <8 x
++; WIDTH4:         middle.block:
+ ; WIDTH4:       ret i64
+ ; SSE-LABEL: define i64 @count_alnum(
+ ; SSE-NOT:     <8 x

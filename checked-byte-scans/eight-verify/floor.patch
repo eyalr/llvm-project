@@ -1,0 +1,144 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index 2b35349..b1c77de 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -5715,7 +5715,7 @@ static bool canReadRoundedByteScan(LoadInst &Load, VPValue *TripCount, Loop &L,
+ 
+ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+                            PredicatedScalarEvolution &PSE, DominatorTree &DT,
+-                           AssumptionCache *AC) {
++                           AssumptionCache *AC, bool &UseScalarTail) {
+   using namespace VPlanPatternMatch;
+   if (!llvm::isPowerOf2_32(VF.getFixedValue()))
+     return false;
+@@ -5755,12 +5755,14 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+        Exit->getIRBasicBlock() != HeaderBranch->getSuccessor(1)))
+     return false;
+   ScalarEvolution &SE = *PSE.getSE();
++  bool HasIndexLiveOut = false;
+   for (PHINode &PN : Exit->getIRBasicBlock()->phis()) {
+     if (PN.getBasicBlockIndex(Header) < 0)
+       return false;
+     Value *V = PN.getIncomingValueForBlock(Header);
+     if (isa<ConstantInt>(V))
+       continue;
++    HasIndexLiveOut = true;
+     if (!V || !V->getType()->isIntegerTy())
+       return false;
+     auto *IV = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(V));
+@@ -5839,13 +5841,46 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+   // Padding has no source-level alias tags. The no-hit edge uses the same
+   // constants as exhaustion of the original scalar trip count.
+   static_cast<VPIRMetadata &>(*WideLoad) = VPIRMetadata();
+-  MiddleCheck->setOperand(0, Plan.getTrue());
+   auto *Padding = Plan.createVPBasicBlock("vector.padding.exit");
+   for (VPIRPhi &Phi : map_range(Normal->phis(), CastTo<VPIRPhi>))
+     Phi.addIncoming(Phi.getIncomingValueForBlock(Middle));
+-  VPBlockUtils::connectBlocks(Early, Padding);
+   VPBlockUtils::connectBlocks(Padding, Normal);
+ 
++  UseScalarTail = VF.getFixedValue() >= 32 && !HasIndexLiveOut;
++  if (UseScalarTail) {
++    // Scan complete vectors with the ordinary scalar remainder. For a
++    // subvector count, scan one padded vector and validate hits in its prefix.
++    // Exhaustion may reach the middle block with VectorTC > TC in this case.
++    VPBuilder MiddleBuilder(MiddleCheck);
++    MiddleCheck->setOperand(
++        0, MiddleBuilder.createICmp(CmpInst::ICMP_ULE, TC,
++                                   &Plan.getVectorTripCount()));
++    auto *ShortHit = Plan.createVPBasicBlock("vector.short.hit");
++    for (VPIRPhi &Phi : map_range(Exit->phis(), CastTo<VPIRPhi>))
++      Phi.addIncoming(Phi.getIncomingValueForBlock(Early));
++    VPBlockUtils::connectBlocks(Early, ShortHit);
++    VPBlockUtils::connectBlocks(ShortHit, Exit);
++    VPBlockUtils::connectBlocks(ShortHit, Padding);
++
++    Type *CountTy = TC->getScalarType();
++    VPValue *Step = Plan.getConstantInt(CountTy, VF.getFixedValue());
++    VPBuilder HitBuilder(Early);
++    VPValue *FullVectors = HitBuilder.createICmp(CmpInst::ICMP_UGE, TC, Step);
++    HitBuilder.createNaryOp(VPInstruction::BranchOnCond, FullVectors);
++
++    VPBuilder ShortHitBuilder(ShortHit);
++    VPValue *Lane =
++        ShortHitBuilder.createFirstActiveLane({HitMask}, DebugLoc::getUnknown());
++    Lane = ShortHitBuilder.createScalarZExtOrTrunc(Lane, CountTy,
++                                                  DebugLoc::getUnknown());
++    VPValue *HitInRange = ShortHitBuilder.createICmp(CmpInst::ICMP_ULT, Lane, TC);
++    ShortHitBuilder.createNaryOp(VPInstruction::BranchOnCond, HitInRange);
++    return true;
++  }
++
++  MiddleCheck->setOperand(0, Plan.getTrue());
++  VPBlockUtils::connectBlocks(Early, Padding);
++
+   VPValue *Lane = nullptr;
+   for (VPRecipeBase &R : *Early)
+     if (match(&R, m_FirstActiveLane(m_Specific(HitMask)))) {
+@@ -5885,10 +5920,12 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
+       BestVF.isVector() && BestUF == 1 && hasDeferredByteTableLoads() &&
+       BestVPlan.getScalarPreheader())
+     FirstCheck = FirstByteCheck::get(*OrigLoop, *Legal, TTI);
++  bool UseScalarTail = false;
+   bool Padded = EnablePaddedByteScans && FirstCheck &&
+                 DeferredByteTableLoads.size() == 1 && EffectiveVF == BestVF &&
+                 RUN_VPLAN_PASS(tryPadByteScan, BestVPlan, *OrigLoop, *LI, BestVF,
+-                               PSE, *DT, Legal->getAssumptionCache());
++                               PSE, *DT, Legal->getAssumptionCache(),
++                               UseScalarTail);
+ 
+   RUN_VPLAN_PASS(VPlanTransforms::replaceWideCanonicalIVWithWideIV, BestVPlan,
+                  *PSE.getSE(), TTI, Config.CostKind, BestVF, BestUF);
+@@ -5963,9 +6000,18 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
+     Type *Ty = TC->getScalarType();
+     APInt Mask(Ty->getIntegerBitWidth(), BestVF.getFixedValue() - 1);
+     VPBuilder Round(VectorPH->getFirstNonPhi());
+-    VPValue *Sum = Round.createAdd(TC, BestVPlan.getConstantInt(Mask));
+-    VPValue *Rounded = Round.createAnd(Sum, BestVPlan.getConstantInt(~Mask));
+-    BestVPlan.getVectorTripCount().replaceAllUsesWith(Rounded);
++    VPValue *RoundMask = BestVPlan.getConstantInt(~Mask);
++    VPValue *VectorTC;
++    if (UseScalarTail) {
++      VPValue *Step = BestVPlan.getConstantInt(Ty, BestVF.getFixedValue());
++      VPValue *Short = Round.createICmp(CmpInst::ICMP_ULT, TC, Step);
++      VPValue *Floor = Round.createAnd(TC, RoundMask);
++      VectorTC = Round.createSelect(Short, Step, Floor);
++    } else {
++      VPValue *Sum = Round.createAdd(TC, BestVPlan.getConstantInt(Mask));
++      VectorTC = Round.createAnd(Sum, RoundMask);
++    }
++    BestVPlan.getVectorTripCount().replaceAllUsesWith(VectorTC);
+   } else {
+     RUN_VPLAN_PASS(VPlanTransforms::materializeVectorTripCount, BestVPlan,
+                    VectorPH, HasTailFolded, RequiresScalarEpilogue,
+diff --git a/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll b/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
+index 7668656..b9dc4eb 100644
+--- a/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
++++ b/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
+@@ -107,15 +107,21 @@ define i32 @scan_pointer(ptr noundef readonly dereferenceable(256) %src, i64 nou
+ ; CHECK-LABEL: define i32 @scan_pointer(
+ ; CHECK:       vector.first.check:
+ ; CHECK:       vector.ph:
+-; CHECK:         add i64 %n, 31
+-; CHECK:         and i64 {{%.*}}, -32
++; CHECK:         [[FLOOR:%.*]] = and i64 %n, -32
++; CHECK:         [[VTC:%.*]] = select i1 {{%.*}}, i64 32, i64 [[FLOOR]]
+ ; CHECK:       vector.body:
+ ; CHECK:         load <32 x i8>
++; CHECK:       middle.block:
++; CHECK:         [[DONE:%.*]] = icmp ule i64 %n, [[VTC]]
++; CHECK:         br i1 [[DONE]], label %{{.*}}, label %scalar.ph
+ ; CHECK:       vector.early.exit:
+-; CHECK:         @llvm.experimental.cttz.elts.i64.v32i1
+-; CHECK:         icmp ult i64 {{%.*}}, %n
++; CHECK-NOT:     @llvm.experimental.cttz.elts
++; CHECK:         [[FULL:%.*]] = icmp uge i64 %n, 32
++; CHECK:         br i1 [[FULL]], label %{{.*}}, label %vector.short.hit
++; CHECK:       vector.short.hit:
++; CHECK:         [[LANE:%.*]] = {{.*}}@llvm.experimental.cttz.elts.i64.v32i1
++; CHECK:         icmp ult i64 [[LANE]], %n
+ ; CHECK:         br i1 {{%.*}}, label %{{.*}}, label %vector.padding.exit
+-; CHECK:         phi i32 {{.*}}[ 0, %vector.early.exit ]{{.*}}[ 1, %vector.padding.exit ]
+ entry:
+   %invalid = icmp ugt i64 %n, 256
+   br i1 %invalid, label %bad, label %check

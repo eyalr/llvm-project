@@ -1,0 +1,91 @@
+diff --git a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+index 2b35349..2640bc4 100644
+--- a/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
++++ b/llvm/lib/Transforms/Vectorize/LoopVectorize.cpp
+@@ -5723,6 +5723,7 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+   auto *Region = Plan.getVectorLoopRegion();
+   auto *Middle = Plan.getMiddleBlock();
+   auto *Latch = Region->getExitingBasicBlock();
++  auto *LatchBranch = dyn_cast_or_null<VPInstruction>(Latch->getTerminator());
+   auto *Entry = Plan.getEntry();
+   auto *EntryCheck = dyn_cast_or_null<VPInstruction>(Entry->getTerminator());
+   auto *MiddleCheck = dyn_cast_or_null<VPInstruction>(Middle->getTerminator());
+@@ -5733,8 +5734,8 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+       !MiddleCheck || !match(MiddleCheck, m_BranchOnCond()) ||
+       Region->getNumSuccessors() != 2 || Middle->getNumSuccessors() != 2 ||
+       Middle->getSuccessors()[1] != Plan.getScalarPreheader() ||
+-      !match(Latch->getTerminator(),
+-             m_BranchOnTwoConds(m_VPValue(AnyHit), m_VPValue())))
++      !LatchBranch ||
++      !match(LatchBranch, m_BranchOnTwoConds(m_VPValue(AnyHit), m_VPValue())))
+     return false;
+   VPValue *HitMask;
+   if (!match(AnyHit, m_VPInstruction<VPInstruction::AnyOf>(m_VPValue(HitMask))))
+@@ -5755,12 +5756,14 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+        Exit->getIRBasicBlock() != HeaderBranch->getSuccessor(1)))
+     return false;
+   ScalarEvolution &SE = *PSE.getSE();
++  bool HasIndexLiveOut = false;
+   for (PHINode &PN : Exit->getIRBasicBlock()->phis()) {
+     if (PN.getBasicBlockIndex(Header) < 0)
+       return false;
+     Value *V = PN.getIncomingValueForBlock(Header);
+     if (isa<ConstantInt>(V))
+       continue;
++    HasIndexLiveOut = true;
+     if (!V || !V->getType()->isIntegerTy())
+       return false;
+     auto *IV = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(V));
+@@ -5855,10 +5858,25 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
+   VPBuilder ExitBuilder(Early);
+   if (!Lane)
+     Lane = ExitBuilder.createFirstActiveLane({HitMask}, DebugLoc::getUnknown());
+-  Lane = ExitBuilder.createScalarZExtOrTrunc(Lane, TC->getScalarType(),
+-                                             DebugLoc::getUnknown());
+-  VPValue *Index = ExitBuilder.createAdd(Region->getCanonicalIV(), Lane);
+-  VPValue *HitInRange = ExitBuilder.createICmp(CmpInst::ICMP_ULT, Index, TC);
++  Type *CountTy = TC->getScalarType();
++  Lane = ExitBuilder.createScalarZExtOrTrunc(Lane, CountTy,
++                                            DebugLoc::getUnknown());
++  VPValue *IV = Region->getCanonicalIV();
++  VPValue *HitInRange;
++  if (HasIndexLiveOut) {
++    VPValue *Index = ExitBuilder.createAdd(IV, Lane);
++    HitInRange = ExitBuilder.createICmp(CmpInst::ICMP_ULT, Index, TC);
++  } else {
++    // Share the remaining byte count between the latch and the hit check.
++    // The entry count is positive and the backedge requires more than one
++    // vector of remaining bytes, so the subtraction cannot underflow.
++    VPBuilder LatchBuilder(LatchBranch);
++    VPValue *Remaining = LatchBuilder.createSub(TC, IV);
++    VPValue *Step = Plan.getConstantInt(CountTy, VF.getFixedValue());
++    LatchBranch->setOperand(
++        1, LatchBuilder.createICmp(CmpInst::ICMP_ULE, Remaining, Step));
++    HitInRange = ExitBuilder.createICmp(CmpInst::ICMP_ULT, Lane, Remaining);
++  }
+   ExitBuilder.createNaryOp(VPInstruction::BranchOnCond, HitInRange);
+   return true;
+ }
+diff --git a/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll b/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
+index 7668656..307ef17 100644
+--- a/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
++++ b/llvm/test/Transforms/LoopVectorize/X86/early-exit-padded-byte-scan.ll
+@@ -106,14 +106,12 @@ invalid:
+ define i32 @scan_pointer(ptr noundef readonly dereferenceable(256) %src, i64 noundef %n) {
+ ; CHECK-LABEL: define i32 @scan_pointer(
+ ; CHECK:       vector.first.check:
+-; CHECK:       vector.ph:
+-; CHECK:         add i64 %n, 31
+-; CHECK:         and i64 {{%.*}}, -32
+ ; CHECK:       vector.body:
+-; CHECK:         load <32 x i8>
++; CHECK:         [[REMAIN:%.*]] = sub i64 %n, {{%.*}}
++; CHECK:       icmp ule i64 [[REMAIN]], 32
+ ; CHECK:       vector.early.exit:
+-; CHECK:         @llvm.experimental.cttz.elts.i64.v32i1
+-; CHECK:         icmp ult i64 {{%.*}}, %n
++; CHECK:         [[LANE:%.*]] = {{.*}}@llvm.experimental.cttz.elts.i64.v32i1
++; CHECK:         icmp ult i64 [[LANE]], [[REMAIN]]
+ ; CHECK:         br i1 {{%.*}}, label %{{.*}}, label %vector.padding.exit
+ ; CHECK:         phi i32 {{.*}}[ 0, %vector.early.exit ]{{.*}}[ 1, %vector.padding.exit ]
+ entry:

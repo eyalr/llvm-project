@@ -1,14 +1,24 @@
 # Automatic SIMD byte classification in LLVM
 
+## Automatic eight-lane counts
+
+[Compiler change](https://github.com/eyalr/llvm-project/commit/3d2c0a795c4028ae39dfbdfb585650fe91c2905b) · [Results, verification and reproduction](eight-verify/README.md) · [Natural line lengths](eight-lines/README.md)
+
+The compiler now considers eight lanes for eligible 64-bit counts. On [LLVM d1929c33](https://github.com/llvm/llvm-project/commit/d1929c33734a1adefdb8427f0bf9e29cc213f001), the tested count function shrank from 674 to 578 bytes and ran 1.61×–1.88× as fast as main on whole inputs. The first per-line comparison measured 1.15×–1.27× speedups over 23,440 real lines. Standalone peak RSS differed by at most one 4 KiB page.
+
+The four-lane cleanup removes the extra scalar work in the first prototype. Some fixed-length calls still regressed, especially at 4 and 8 bytes. The separate padded-scanner experiments remain outside this compiler branch. The LLVM suite on [06475276](https://github.com/llvm/llvm-project/commit/06475276a76032d5ad3a039ed5c1a23e1b4eea37) recorded no unexpected lit results. The same five socket unit tests failed with permission errors on main and the candidate.
+
+## Earlier byte classification changes
+
 [Compiler branch](https://github.com/eyalr/llvm-project/tree/simd/checked-byte-scans) · [Benchmarks and reproduction](check-bench/README.md) · [Compiler cost](check-compiler/README.md) · [Runtime verification](check-verify/README.md)
 
-**[Latest results and reproduction](next-check/README.md)** compare two follow-ups with [LLVM 06475276](https://github.com/llvm/llvm-project/commit/06475276a76032d5ad3a039ed5c1a23e1b4eea37). They are independent branches off the [checked compiler](https://github.com/eyalr/llvm-project/commit/106ef78ff48e7bde385c6e4f52ed0878545c9e35).
+**[Earlier results and reproduction](next-check/README.md)** compare two follow-ups with [LLVM 06475276](https://github.com/llvm/llvm-project/commit/06475276a76032d5ad3a039ed5c1a23e1b4eea37). They are independent branches off the [checked compiler](https://github.com/eyalr/llvm-project/commit/106ef78ff48e7bde385c6e4f52ed0878545c9e35).
 
 * [Multi-flag byte predicates](https://github.com/eyalr/llvm-project/commit/5abe9df9217b7820f3b2a3315a8362483a3e716e) replace indexed lookups when only the zero test of the result matters. The [Git blame loop](flag-bench/README.md) ran 1.64×–2.31× faster on whole files. [Linked Git](git-blame/README.md) saved 5,968 bytes of machine code with the table visible across two translation units. Whole-command CPU results were inconclusive and very short inputs remain a risk.
 * [Adaptive short scans](https://github.com/eyalr/llvm-project/commit/0123ec831ed1b31b59229b15219623a64d07fc40) brought the three-byte last-hit case above main at 1.09×. The [32-byte Git last hit](scan-tuning/README.md) still trails checked scans, so the rounded loop remains experimental.
-* [Wider alphanumeric counts](count-probe/README.md) are a separate experiment with compiler flags. Eight lanes improved long inputs and produced the smallest code in this test.
+* [Wider alphanumeric counts](count-probe/README.md) were initially an experiment with compiler flags. Eight lanes improved long inputs and produced the smallest code in this test.
 
-The full LLVM suite and original measurements below describe the checked compiler. The [earlier short-scan experiments](#short-scans-and-mask-reuse) document how the three-byte regression arose. See the latest report for the updated tests.
+The full LLVM suite and original measurements below describe the checked compiler. The [earlier short-scan experiments](#short-scans-and-mask-reuse) document how the three-byte regression arose. See the [eight-lane report](eight-verify/README.md) for the updated tests.
 
 ## Complete SQL queries and full traversal
 
