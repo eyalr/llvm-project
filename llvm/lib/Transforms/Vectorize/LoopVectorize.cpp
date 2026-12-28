@@ -5822,12 +5822,12 @@ static bool tryPadByteScan(VPlan &Plan, Loop &L, LoopInfo &LI, ElementCount VF,
   if (!canReadRoundedByteScan(Input, TC, L, VF, PSE, DT, AC))
     return false;
 
-  // A single byte needs only the scalar classification. Reuse the entry
-  // comparison for that case and vectorize the other positive trip counts.
+  // With at most two input bytes, the first-byte check would leave at most one
+  // byte to scan. Keep those trip counts on the scalar path.
   VPBuilder EntryBuilder(EntryCheck);
   EntryCheck->setOperand(
       0, EntryBuilder.createICmp(CmpInst::ICMP_ULE, TC,
-                                 Plan.getConstantInt(TC->getScalarType(), 1)));
+                                 Plan.getConstantInt(TC->getScalarType(), 2)));
 
   // Padding has no source-level alias tags. The no-hit edge uses the same
   // constants as exhaustion of the original scalar trip count.

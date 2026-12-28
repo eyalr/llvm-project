@@ -4,7 +4,7 @@
 
 define i64 @scan_indexed(ptr noundef readonly dereferenceable(256) %src, i64 noundef %n) {
 ; CHECK-LABEL: define i64 @scan_indexed(
-; CHECK:         icmp ule i64 %n, 1
+; CHECK:         icmp ule i64 %n, 2
 ; CHECK:       vector.first.check:
 ; CHECK:       vector.ph:
 ; CHECK:         add i64 %n, 31
