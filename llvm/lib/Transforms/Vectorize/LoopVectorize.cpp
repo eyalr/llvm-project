@@ -10002,6 +10002,553 @@ static void lowerByteScan(const ByteScan &Scan, Loop &ScalarLoop, LoopInfo &LI,
 
 } // namespace
 
+namespace {
+
+struct ByteSearch {
+  PHINode *Position;
+  LoadInst *Load;
+  // A null base denotes pointer induction. Otherwise Position is an i64
+  // offset from Base, and the latch may compare Position + Offset to Bound.
+  Value *Base;
+  Value *Bound;
+  Value *Offset;
+  APInt StopBytes;
+  SmallVector<PHINode *, 2> PointerMirrors;
+  // A narrow position is zero-extended into Position and also written back to
+  // memory at the latch. The emitter must preserve that store after a skip.
+  PHINode *NarrowPosition = nullptr;
+  StoreInst *PositionStore = nullptr;
+};
+
+static GetElementPtrInst *getByteSearchGEP(Value *V) {
+  auto *GEP = dyn_cast<GetElementPtrInst>(V);
+  if (!GEP || !GEP->isInBounds() || GEP->getNumIndices() != 1 ||
+      !GEP->getSourceElementType()->isIntegerTy(8))
+    return nullptr;
+  return GEP;
+}
+
+// Recognize a range check on the default path. A parser may dispatch
+// line endings first and then check for other control bytes.
+static bool addByteSearchStops(Value *Condition, LoadInst *Load,
+                               bool ContinueIfTrue, APInt &Stops) {
+  auto AddComparison = [&](Value *V) {
+    auto *Cmp = dyn_cast<ICmpInst>(V);
+    if (!Cmp || Cmp->getOperand(0) != Load || Cmp->hasPoisonGeneratingFlags())
+      return false;
+    auto *C = dyn_cast<ConstantInt>(Cmp->getOperand(1));
+    if (!C)
+      return false;
+    for (unsigned I = 0; I != 256; ++I)
+      if (ICmpInst::compare(APInt(8, I), C->getValue(), Cmp->getPredicate()) !=
+          ContinueIfTrue)
+        Stops.setBit(I);
+    return true;
+  };
+  if (auto *Op = dyn_cast<BinaryOperator>(Condition))
+    return Op->getOpcode() ==
+               (ContinueIfTrue ? Instruction::And : Instruction::Or) &&
+           !Op->hasPoisonGeneratingFlags() && AddComparison(Op->getOperand(0)) &&
+           AddComparison(Op->getOperand(1));
+  return AddComparison(Condition);
+}
+
+// Only bypass the default switch edge and an optional range check. All
+// special cases, including escapes, resume the original scalar code.
+static bool matchOrdinaryBytePath(ByteSearch &S, Loop &L, Value *Next,
+                                  SwitchInst &Switch) {
+  BasicBlock *Header = L.getHeader();
+  BasicBlock *Latch = L.getLoopLatch();
+  BasicBlock *Pred = Header;
+  for (auto Case : Switch.cases())
+    S.StopBytes.setBit(Case.getCaseValue()->getZExtValue());
+  if (Switch.getDefaultDest() != Latch) {
+    Pred = Switch.getDefaultDest();
+    auto *Br = dyn_cast<CondBrInst>(Pred->getTerminator());
+    if (!L.contains(Pred) || !Br || Pred->getSinglePredecessor() != Header ||
+        (Br->getSuccessor(0) != Latch && Br->getSuccessor(1) != Latch) ||
+        !addByteSearchStops(Br->getCondition(), S.Load,
+                            Br->getSuccessor(0) == Latch, S.StopBytes))
+      return false;
+  }
+
+  auto Pure = [&](BasicBlock *Block) {
+    for (Instruction &I : *Block) {
+      if (I.isTerminator() || &I == S.Load || &I == S.PositionStore ||
+          isa<PHINode, DbgInfoIntrinsic>(I))
+        continue;
+      if (!isa<BinaryOperator, CastInst, GetElementPtrInst, ICmpInst,
+               SelectInst>(I))
+        return false;
+    }
+    return true;
+  };
+  if (!Pure(Header) || !Pure(Latch) || (Pred != Header && !Pure(Pred)))
+    return false;
+
+  auto Incoming = [&](Value *V) {
+    auto *Phi = dyn_cast<PHINode>(V);
+    return Phi && Phi->getParent() == Latch ? Phi->getIncomingValueForBlock(Pred)
+                                            : V;
+  };
+  if (S.Base) {
+    auto *Pos = S.NarrowPosition ? S.NarrowPosition : S.Position;
+    auto *Add = dyn_cast<BinaryOperator>(
+        S.NarrowPosition ? cast<ZExtInst>(Next)->getOperand(0) : Next);
+    if (!Add || Add->getOpcode() != Instruction::Add ||
+        (!S.NarrowPosition && !Add->hasNoUnsignedWrap()) ||
+        Incoming(Add->getOperand(0)) != Pos ||
+        !PatternMatch::match(Add->getOperand(1), PatternMatch::m_One()))
+      return false;
+  } else {
+    auto *GEP = getByteSearchGEP(Next);
+    if (!GEP || Incoming(GEP->getPointerOperand()) != S.Position ||
+        !GEP->getOperand(1)->getType()->isIntegerTy(64) ||
+        !PatternMatch::match(GEP->getOperand(1), PatternMatch::m_One()))
+      return false;
+  }
+  for (PHINode &Phi : Header->phis())
+    if (&Phi != S.Position && &Phi != S.NarrowPosition &&
+        !is_contained(S.PointerMirrors, &Phi) &&
+        Incoming(Phi.getIncomingValueForBlock(Latch)) != &Phi)
+      return false;
+  return true;
+}
+
+// A store of the initial narrow position must already have executed on loop
+// entry, with no intervening write. Limit the search to the preheader and a
+// straight-line predecessor of it, as produced by loop rotation.
+static bool hasByteSearchInitialStore(BasicBlock *Preheader, Value *Address,
+                                      Value *Initial, Align StoreAlign) {
+  auto ScanBlock = [&](BasicBlock *Block) -> std::optional<bool> {
+    for (Instruction &I : llvm::reverse(*Block)) {
+      if (auto *Store = dyn_cast<StoreInst>(&I))
+        return Store->isSimple() && Store->getPointerOperand() == Address &&
+               Store->getValueOperand() == Initial &&
+               Store->getAlign() >= StoreAlign;
+      if (I.mayWriteToMemory() || isa<CallBase>(I))
+        return false;
+    }
+    return std::nullopt;
+  };
+  if (auto Result = ScanBlock(Preheader))
+    return *Result;
+  BasicBlock *Pred = Preheader->getSinglePredecessor();
+  return Pred && ScanBlock(Pred).value_or(false);
+}
+
+static bool matchByteSearchNarrowState(Loop &L, ByteSearch &Search,
+                                       ZExtInst *Advance) {
+  auto *Initial = dyn_cast<ZExtInst>(
+      Search.Position->getIncomingValueForBlock(L.getLoopPreheader()));
+  if (!Initial || Initial->hasPoisonGeneratingFlags() ||
+      Advance->hasPoisonGeneratingFlags() ||
+      !Advance->getOperand(0)->getType()->isIntegerTy(32))
+    return false;
+
+  Value *InitialNarrow = Initial->getOperand(0);
+  Value *NextNarrow = Advance->getOperand(0);
+  BasicBlock *Latch = L.getLoopLatch();
+  for (PHINode &Phi : L.getHeader()->phis())
+    if (Phi.getIncomingValueForBlock(L.getLoopPreheader()) == InitialNarrow &&
+        Phi.getIncomingValueForBlock(Latch) == NextNarrow) {
+      Search.NarrowPosition = &Phi;
+      break;
+    }
+
+  if (!Search.NarrowPosition)
+    return false;
+  for (Instruction &I : *Latch)
+    if (auto *Store = dyn_cast<StoreInst>(&I)) {
+      Value *Address = Store->getPointerOperand();
+      if (Search.PositionStore || !Store->isSimple() ||
+          Store->getPointerAddressSpace() != 0 ||
+          Store->getValueOperand() != NextNarrow ||
+          !L.isLoopInvariant(Address) ||
+          !hasByteSearchInitialStore(L.getLoopPreheader(), Address,
+                                     InitialNarrow, Store->getAlign()))
+        return false;
+      Search.PositionStore = Store;
+    }
+  return Search.PositionStore;
+}
+
+static std::optional<ByteSearch> matchByteSearch(Loop &L) {
+  BasicBlock *Header = L.getHeader();
+  BasicBlock *Preheader = L.getLoopPreheader();
+  BasicBlock *Latch = L.getLoopLatch();
+  if (!Preheader || !Latch || Latch == Header || !L.isLoopSimplifyForm() ||
+      !L.getSubLoops().empty() || L.getNumBlocks() > 24)
+    return std::nullopt;
+
+  auto *LatchBr = dyn_cast<CondBrInst>(Latch->getTerminator());
+  if (!LatchBr)
+    return std::nullopt;
+  unsigned ContinueEdge = LatchBr->getSuccessor(0) == Header ? 0 : 1;
+  if (LatchBr->getSuccessor(ContinueEdge) != Header ||
+      L.contains(LatchBr->getSuccessor(1 - ContinueEdge)))
+    return std::nullopt;
+  // A switch that only controls stores is not a search. Leave full-trip
+  // loops such as conditional byte replacement to the ordinary vectorizer.
+  if (L.getExitingBlock())
+    return std::nullopt;
+  auto *LatchTest = dyn_cast<ICmpInst>(LatchBr->getCondition());
+  if (!LatchTest || LatchTest->getParent() != Latch ||
+      LatchTest->hasPoisonGeneratingFlags())
+    return std::nullopt;
+
+  const DataLayout &DL = Header->getDataLayout();
+  if (DL.getPointerSizeInBits(0) != 64 || DL.getIndexSizeInBits(0) != 64 ||
+      DL.isNonIntegralAddressSpace(0))
+    return std::nullopt;
+  auto *Switch = dyn_cast<SwitchInst>(Header->getTerminator());
+  if (!Switch || Switch->getNumCases() < 2 || Switch->getNumCases() > 16)
+    return std::nullopt;
+  auto *Load = dyn_cast<LoadInst>(Switch->getCondition());
+  if (!Load || Load->getParent() != Header || !Load->isSimple() ||
+      !Load->getType()->isIntegerTy(8) || Load->getPointerAddressSpace() != 0 ||
+      Load->hasPoisonGeneratingMetadata())
+    return std::nullopt;
+
+  Value *Base = nullptr;
+  Value *Position = Load->getPointerOperand();
+  if (auto *GEP = getByteSearchGEP(Position)) {
+    Base = GEP->getPointerOperand();
+    Position = GEP->getOperand(1);
+    if (!L.isLoopInvariant(Base) || !Position->getType()->isIntegerTy(64))
+      return std::nullopt;
+  }
+  auto *PositionPhi = dyn_cast<PHINode>(Position);
+  if (!PositionPhi || PositionPhi->getParent() != Header)
+    return std::nullopt;
+
+  Value *Next = PositionPhi->getIncomingValueForBlock(Latch);
+  Value *Compared = LatchTest->getOperand(0);
+  Value *Bound = LatchTest->getOperand(1);
+  auto Pred = LatchTest->getPredicate();
+  if (ContinueEdge == 1)
+    Pred = ICmpInst::getInversePredicate(Pred);
+  if (L.isLoopInvariant(Compared)) {
+    std::swap(Compared, Bound);
+    Pred = ICmpInst::getSwappedPredicate(Pred);
+  }
+  if (!L.isLoopInvariant(Bound) ||
+      (Pred != ICmpInst::ICMP_NE && (!Base || Pred != ICmpInst::ICMP_ULT)))
+    return std::nullopt;
+
+  Value *Offset = nullptr;
+  if (Compared != Next) {
+    auto *Add = dyn_cast<BinaryOperator>(Compared);
+    if (!Base || !Add || Add->getOpcode() != Instruction::Add ||
+        !Add->hasNoUnsignedWrap())
+      return std::nullopt;
+    if (Add->getOperand(0) == Next)
+      Offset = Add->getOperand(1);
+    else if (Add->getOperand(1) == Next)
+      Offset = Add->getOperand(0);
+    if (!Offset || !L.isLoopInvariant(Offset))
+      return std::nullopt;
+  }
+
+  ByteSearch Search{PositionPhi, Load, Base, Bound, Offset, APInt(256, 0), {}};
+  if (Base) {
+    if (auto *Advance = dyn_cast<ZExtInst>(Next))
+      if (Offset || !matchByteSearchNarrowState(L, Search, Advance))
+        return std::nullopt;
+    Value *Start = PositionPhi->getIncomingValueForBlock(Preheader);
+    auto *StartInt = dyn_cast<ConstantInt>(Start);
+    for (PHINode &Phi : Header->phis()) {
+      auto *Mirror = getByteSearchGEP(Phi.getIncomingValueForBlock(Latch));
+      if (!Mirror || Mirror->getPointerOperand() != Base ||
+          Mirror->getOperand(1) != Next)
+        continue;
+      Value *Initial = Phi.getIncomingValueForBlock(Preheader);
+      auto *InitialGEP = getByteSearchGEP(Initial);
+      if ((StartInt && StartInt->isZero() && Initial == Base) ||
+          (InitialGEP && InitialGEP->getPointerOperand() == Base &&
+           InitialGEP->getOperand(1) == Start))
+        Search.PointerMirrors.push_back(&Phi);
+    }
+  }
+
+  if (!matchOrdinaryBytePath(Search, L, Next, *Switch) ||
+      Search.StopBytes.isAllOnes())
+    return std::nullopt;
+  return Search;
+}
+
+// Use the same stopping predicate for the scalar prefix and vector load.
+static Value *byteSearchStops(IRBuilder<> &B, Value *Byte,
+                              ArrayRef<ByteScanRange> Ranges) {
+  auto Constant = [&](unsigned N) -> Value * {
+    if (Byte->getType()->isVectorTy())
+      return B.CreateVectorSplat(ByteScanWidth, B.getInt8(N));
+    return B.getInt8(N);
+  };
+  Value *Stops = nullptr;
+  for (const auto &R : Ranges) {
+    Value *Test;
+    if (R.Begin + 1 == R.End)
+      Test = B.CreateICmpEQ(Byte, Constant(R.Begin));
+    else
+      Test = B.CreateICmpULT(B.CreateSub(Byte, Constant(R.Begin)),
+                             Constant(R.End - R.Begin));
+    Stops = Stops ? B.CreateOr(Stops, Test) : Test;
+  }
+  return Stops;
+}
+
+// The bound need not describe the allocation. The first stopping byte, if
+// any, is the final byte the scalar loop is guaranteed to read. Describe
+// that prefix to llvm.speculative.load without executing a second scan.
+static Function *createByteSearchOracle(Module &M,
+                                        ArrayRef<ByteScanRange> Ranges) {
+  IRBuilder<> B(M);
+  auto *Ty = FunctionType::get(B.getInt64Ty(), {B.getPtrTy()}, false);
+  auto *F = Function::Create(Ty, GlobalValue::InternalLinkage,
+                             "byte.search.prefix", M);
+  F->addFnAttr("oracle-function");
+  F->addFnAttr(Attribute::NoUnwind);
+  F->addFnAttr(Attribute::NoSync);
+  F->addFnAttr(Attribute::WillReturn);
+  F->setMemoryEffects(MemoryEffects::argMemOnly(ModRefInfo::Ref));
+  auto *Entry = BasicBlock::Create(M.getContext(), "entry", F);
+  auto *Loop = BasicBlock::Create(M.getContext(), "scan", F);
+  auto *Exit = BasicBlock::Create(M.getContext(), "exit", F);
+  B.SetInsertPoint(Entry);
+  B.CreateBr(Loop);
+  B.SetInsertPoint(Loop);
+  auto *I = B.CreatePHI(B.getInt64Ty(), 2);
+  I->addIncoming(B.getInt64(0), Entry);
+  Value *P = B.CreateGEP(B.getInt8Ty(), F->getArg(0), I);
+  Value *Byte = B.CreateLoad(B.getInt8Ty(), P);
+  Value *Next = B.CreateAdd(I, B.getInt64(1));
+  I->addIncoming(Next, Loop);
+  Value *Last = B.CreateICmpEQ(Next, B.getInt64(ByteScanWidth));
+  B.CreateCondBr(B.CreateOr(Last, byteSearchStops(B, Byte, Ranges)), Exit, Loop);
+  B.SetInsertPoint(Exit);
+  B.CreateRet(Next);
+  return F;
+}
+
+static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
+                            Loop &L, LoopInfo &LI, DominatorTree &DT,
+                            ScalarEvolution &SE, const VectorizeOptions &Opts,
+                            OptimizationRemarkEmitter &ORE) {
+  BasicBlock *Check = L.getLoopPreheader();
+  Function *F = Check->getParent();
+  LLVMContext &Ctx = F->getContext();
+  DebugLoc Loc = L.getStartLoc();
+  MDNode *OrigID = L.getLoopID();
+  SE.forgetTopmostLoop(&L);
+  SE.forgetBlockAndLoopDispositions();
+  auto *ScalarPH = SplitBlock(Check, Check->getTerminator(), &DT, &LI, nullptr,
+                              "byte.search.scalar.ph");
+  auto *VectorPH = BasicBlock::Create(Ctx, "byte.search.ph", F, ScalarPH);
+  auto *Body = BasicBlock::Create(Ctx, "byte.search.body", F, ScalarPH);
+  auto *Exit = BasicBlock::Create(Ctx, "byte.search.exit", F, ScalarPH);
+  Instruction *OldBr = Check->getTerminator();
+  IRBuilder<> B(OldBr);
+  B.SetCurrentDebugLocation(Loc);
+  auto *Width = B.getInt64(ByteScanWidth);
+  // The page guard and all physical loads must use the same address
+  // even if an incoming pointer or index has an undef component.
+  auto Stable = [&](Value *V) -> Value * {
+    return isGuaranteedNotToBeUndefOrPoison(V, nullptr, OldBr, &DT)
+               ? V
+               : B.CreateFreeze(V);
+  };
+  Value *Start = Stable(S.Position->getIncomingValueForBlock(ScalarPH));
+  Value *Base = S.Base ? Stable(S.Base) : nullptr;
+  Value *Ptr = Base ? B.CreateGEP(B.getInt8Ty(), Base, Start) : Start;
+  Value *Pos = S.Base ? Start : B.CreatePtrToAddr(Start);
+  if (S.Offset)
+    Pos = B.CreateAdd(Pos, S.Offset);
+  Value *End = S.Base ? S.Bound : B.CreatePtrToAddr(S.Bound);
+  Value *Remaining =
+      S.Base ? B.CreateBinaryIntrinsic(Intrinsic::usub_sat, End, Pos)
+             : B.CreateSub(End, Pos);
+  // An early exit might make the scalar latch and its bound dead.
+  Remaining = B.CreateFreeze(Remaining);
+  // Stay on the page of the first scalar load and always leave at least
+  // one scalar iteration, preserving all exit edges and their live-outs.
+  constexpr unsigned PageSize = 4096;
+  Value *Addr = B.CreatePtrToAddr(Ptr);
+  Value *InPage =
+      B.CreateSub(B.getInt64(PageSize), B.CreateAnd(Addr, PageSize - 1));
+  Value *Room = B.CreateAnd(B.CreateICmpUGT(Remaining, Width),
+                            B.CreateICmpUGE(InPage, Width));
+  if (S.PositionStore) {
+    // Exclude overlapping induction stores, including a field beginning
+    // up to three bytes before the searched range.
+    Value *Dest = B.CreatePtrToAddr(S.PositionStore->getPointerOperand());
+    Value *Distance = B.CreateSub(B.CreateAdd(Dest, B.getInt64(3)), Addr);
+    Value *NoOverlap = B.CreateICmpUGE(Distance, B.getInt64(PageSize + 3));
+    Value *NoWrap = B.CreateICmpULT(Start, B.getInt64((1ULL << 32) - PageSize));
+    Room = B.CreateAnd(Room, B.CreateAnd(NoOverlap, NoWrap));
+  }
+  B.CreateCondBr(Room, VectorPH, ScalarPH);
+  OldBr->eraseFromParent();
+
+  B.SetInsertPoint(VectorPH);
+  auto *Limit = B.CreateBinaryIntrinsic(Intrinsic::umin, InPage,
+                                        B.CreateSub(Remaining, B.getInt64(1)));
+  B.CreateBr(Body);
+
+  B.SetInsertPoint(Body);
+  auto *Index = B.CreatePHI(B.getInt64Ty(), 2, "byte.search.index");
+  Index->addIncoming(B.getInt64(0), VectorPH);
+  Value *Address = B.CreateGEP(B.getInt8Ty(), Ptr, Index);
+  auto *VecTy = FixedVectorType::get(B.getInt8Ty(), ByteScanWidth);
+  Function *Oracle = createByteSearchOracle(*F->getParent(), Ranges);
+  Value *Bytes = B.CreateIntrinsic(
+      Intrinsic::speculative_load, {VecTy, B.getPtrTy()},
+      {Address, B.getFalse(), Oracle, Address});
+  // Unread lanes are poison. Freeze before packing so they cannot affect
+  // the known first hit or the all-clear mask of a full ordinary block.
+  Value *Mask = B.CreateFreeze(byteSearchStops(B, Bytes, Ranges));
+  Value *Bits = B.CreateBitCast(Mask, B.getInt32Ty());
+  Value *Next = B.CreateAdd(Index, Width);
+  Index->addIncoming(Next, Body);
+  Value *More = B.CreateICmpULE(B.CreateAdd(Next, Width), Limit);
+  B.CreateCondBr(B.CreateAnd(B.CreateIsNull(Bits), More), Body, Exit);
+
+  B.SetInsertPoint(Exit);
+  auto Close = [&](Value *V) -> Value * {
+    auto *Phi = B.CreatePHI(V->getType(), 1);
+    Phi->addIncoming(V, Body);
+    return Phi;
+  };
+  Value *LastIndex = Close(Index);
+  Value *LastBits = Close(Bits);
+  Value *First =
+      B.CreateBinaryIntrinsic(Intrinsic::cttz, LastBits, B.getFalse());
+  Value *Advance = B.CreateAdd(LastIndex, B.CreateZExt(First, B.getInt64Ty()));
+  Value *Resume = S.Base ? B.CreateAdd(Start, Advance)
+                         : B.CreateGEP(B.getInt8Ty(), Start, Advance);
+
+  Value *Mirror = S.PointerMirrors.empty()
+                      ? nullptr
+                      : B.CreateGEP(B.getInt8Ty(), Base, Resume);
+  BasicBlock *Done = Exit;
+  Value *Narrow = nullptr;
+  if (S.PositionStore) {
+    Done = BasicBlock::Create(Ctx, "byte.search.store", F, ScalarPH);
+    Narrow = B.CreateTrunc(Resume, B.getInt32Ty());
+    // The wrap guard makes the stored position the only induction value
+    // needed at the join, just as in the original loop.
+    Resume = B.CreateZExt(Narrow, B.getInt64Ty());
+    B.CreateCondBr(B.CreateIsNull(Advance), ScalarPH, Done);
+    B.SetInsertPoint(Done);
+    B.CreateAlignedStore(Narrow, S.PositionStore->getPointerOperand(),
+                         S.PositionStore->getAlign());
+  }
+  B.CreateBr(ScalarPH);
+  B.SetInsertPoint(&ScalarPH->front());
+  auto Merge = [&](PHINode *Phi, Value *Updated) {
+    auto *V = B.CreatePHI(Phi->getType(), 3, "byte.search.resume");
+    V->addIncoming(Phi->getIncomingValueForBlock(ScalarPH), Check);
+    V->addIncoming(Updated, Exit);
+    if (Done != Exit)
+      V->addIncoming(Updated, Done);
+    Phi->setIncomingValueForBlock(ScalarPH, V);
+  };
+  Merge(S.Position, Resume);
+  if (Narrow)
+    Merge(S.NarrowPosition, Narrow);
+  for (auto *Phi : S.PointerMirrors)
+    Merge(Phi, Mirror);
+
+  auto *VL = LI.AllocateLoop();
+  if (Loop *Parent = L.getParentLoop()) {
+    Parent->addChildLoop(VL);
+    Parent->addBasicBlockToLoop(VectorPH, LI);
+    Parent->addBasicBlockToLoop(Exit, LI);
+    if (Done != Exit)
+      Parent->addBasicBlockToLoop(Done, LI);
+  } else {
+    LI.addTopLevelLoop(VL);
+  }
+  VL->addBasicBlockToLoop(Body, LI);
+  SmallVector<DominatorTree::UpdateType, 8> Updates = {
+      {DominatorTree::Insert, Check, VectorPH},
+      {DominatorTree::Insert, VectorPH, Body},
+      {DominatorTree::Insert, Body, Body},
+      {DominatorTree::Insert, Body, Exit},
+      {DominatorTree::Insert, Exit, ScalarPH}};
+  if (Done != Exit) {
+    Updates.push_back({DominatorTree::Insert, Exit, Done});
+    Updates.push_back({DominatorTree::Insert, Done, ScalarPH});
+  }
+  DT.applyUpdates(Updates);
+  for (auto [NewLoop, Followup] :
+       {std::pair{VL, "llvm.loop.vectorize.followup_vectorized"},
+        std::pair{&L, "llvm.loop.vectorize.followup_epilogue"}}) {
+    if (auto ID = makeFollowupLoopID(
+            OrigID, {"llvm.loop.vectorize.followup_all", Followup}))
+      NewLoop->setLoopID(*ID);
+    else
+      LoopVectorizeHints(Opts, NewLoop, false, ORE).setAlreadyVectorized();
+  }
+  ORE.emit([&] {
+    return OptimizationRemark(LV_NAME, "VectorizedByteSearch", Loc,
+                              L.getHeader())
+           << "vectorized early-exit byte search (vectorization width: "
+           << ore::NV("VectorizationFactor", ByteScanWidth) << ")";
+  });
+}
+
+static bool tryVectorizeByteSearch(Loop &L, LoopInfo &LI, DominatorTree &DT,
+                                   ScalarEvolution &SE, TargetTransformInfo &TTI,
+                                   const VectorizeOptions &Opts,
+                                   OptimizationRemarkEmitter &ORE) {
+  Function &F = *L.getHeader()->getParent();
+  // This unaligned speculative access relies on ordinary x86-64 pages.
+  if (F.getParent()->getTargetTriple().getArch() != Triple::x86_64 ||
+      !F.getDataLayout().isLittleEndian() ||
+      F.hasFnAttribute("oracle-function") ||
+      F.hasFnAttribute(Attribute::NoImplicitFloat) ||
+      F.hasFnAttribute(Attribute::NullPointerIsValid) ||
+      F.hasFnAttribute(Attribute::SanitizeType) ||
+      F.hasFnAttribute(Attribute::SanitizeConcurrency) ||
+      F.hasFnAttribute(Attribute::SanitizeAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeHWAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeMemory) ||
+      F.hasFnAttribute(Attribute::SanitizeThread) ||
+      F.hasFnAttribute(Attribute::SanitizeMemTag) ||
+      F.hasFnAttribute(Attribute::SpeculativeLoadHardening))
+    return false;
+  LLVMContext &Ctx = F.getContext();
+  auto *Bytes = FixedVectorType::get(Type::getInt8Ty(Ctx), ByteScanWidth);
+  if (!TTI.isTypeLegal(Bytes))
+    return false;
+  auto Search = matchByteSearch(L);
+  if (!Search)
+    return false;
+  if (Search->PositionStore &&
+      !isGuaranteedNotToBeUndefOrPoison(
+          Search->PositionStore->getPointerOperand(), nullptr,
+          L.getLoopPreheader()->getTerminator(), &DT))
+    return false;
+  auto Ranges = getByteScanRanges(Search->StopBytes);
+  if (getByteScanRangeCost(Ranges) > 7)
+    return false;
+  auto *Word = Type::getInt32Ty(Ctx);
+  auto *Mask = FixedVectorType::get(Type::getInt1Ty(Ctx), ByteScanWidth);
+  constexpr auto Kind = TTI::TCK_RecipThroughput;
+  InstructionCost Pack = TTI.getCastInstrCost(
+      Instruction::BitCast, Word, Mask, TTI::CastContextHint::None, Kind);
+  InstructionCost Compare = TTI.getCmpSelInstrCost(
+      Instruction::ICmp, Bytes, Mask, ICmpInst::ICMP_EQ, Kind);
+  if (!Pack.isValid() || Pack > 1 || !Compare.isValid() || Compare > 1)
+    return false;
+  lowerByteSearch(*Search, Ranges, L, LI, DT, SE, Opts, ORE);
+  return true;
+}
+
+
+} // namespace
+
 bool LoopVectorizePass::processLoop(Loop *L) {
   const VectorizeOptions &Opts = getVectorizeOptions(*L);
   assert((Opts.enable_vplan_native_path || L->isInnermost()) &&
@@ -10069,6 +10616,18 @@ bool LoopVectorizePass::processLoop(Loop *L) {
         return true;
       }
     }
+  }
+
+  if (isa<SwitchInst>(L->getHeader()->getTerminator()) &&
+      Opts.enable_early_exit_vectorization && Opts.vectorize_loops &&
+      !OptForSize && !F->hasOptSize() && !Hints.getWidth().isNonZero() &&
+      !Hints.isScalableVectorizationAlwaysPreferred() &&
+      Hints.getInterleave() <= 1 &&
+      !findOptionMDForLoop(L, "llvm.loop.interleave.count") &&
+      !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
+      tryVectorizeByteSearch(*L, *LI, *DT, *SE, *TTI, Opts, *ORE)) {
+    ++LoopsVectorized;
+    return true;
   }
 
   // Check if it is legal to vectorize the loop.
