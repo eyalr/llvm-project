@@ -148,6 +148,7 @@
 #include "llvm/Transforms/Utils/LoopVersioning.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
 #include "llvm/Transforms/Utils/SizeOpts.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 #include "llvm/Transforms/Vectorize/LoopVectorizationLegality.h"
 #include <algorithm>
 #include <array>
@@ -792,6 +793,8 @@ public:
 
     PartialAliasMaskingStatus = AliasMaskingStatus::Enabled;
   }
+
+  bool usesEfficientByteCount() const { return UseEfficientByteCount; }
 
   /// Returns true if all loop blocks should have partial aliases masked.
   bool maskPartialAliasing() const {
@@ -5740,6 +5743,192 @@ void FirstByteCheck::insertOnVectorPath(Loop &L, BasicBlock &VectorPH,
   DT.insertEdge(CheckBB, Exit);
 }
 
+namespace {
+/// The original scalar count, before the vector loops change its resume values.
+struct TinyByteCount {
+  PHINode *IV;
+  PHINode *Count;
+  PHINode *Result;
+  Instruction *Update;
+  Value *TripCount;
+  CondBrInst *ZeroGuard;
+  SmallVector<Instruction *, 9> Body;
+
+  static std::optional<TinyByteCount>
+  get(Loop &L, const LoopVectorizationLegality &Legal);
+
+  void redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT,
+                      ScalarEvolution &SE);
+};
+} // namespace
+
+std::optional<TinyByteCount>
+TinyByteCount::get(Loop &L, const LoopVectorizationLegality &Legal) {
+  using namespace PatternMatch;
+  BasicBlock *Header = L.getHeader();
+  const Function &F = *Header->getParent();
+  if (L.getParentLoop() || L.getNumBlocks() != 1 || F.hasProfileData() ||
+      F.hasOptSize() || F.hasFnAttribute(Attribute::SanitizeMemory) ||
+      F.hasFnAttribute(Attribute::SanitizeMemTag) ||
+      !hasSingleElement(Legal.getReductionVars()))
+    return std::nullopt;
+  BasicBlock *Preheader = L.getLoopPreheader();
+  BasicBlock *Guard = Preheader ? Preheader->getSinglePredecessor() : nullptr;
+  if (Guard != &F.getEntryBlock() ||
+      &Preheader->front() != Preheader->getTerminator())
+    return std::nullopt;
+  auto *ZeroGuard = dyn_cast<CondBrInst>(Guard->getTerminator());
+  auto *Latch = dyn_cast<CondBrInst>(Header->getTerminator());
+  PHINode *IV = L.getCanonicalInductionVariable();
+  if (!IV || !Latch || !ZeroGuard || hasBranchWeightMD(*ZeroGuard) ||
+      hasBranchWeightMD(*Latch) || ZeroGuard->getSuccessor(1) != Preheader ||
+      Latch->getSuccessor(1) != Header)
+    return std::nullopt;
+  BasicBlock *Exit = Latch->getSuccessor(0);
+  BasicBlock *ZeroExit = ZeroGuard->getSuccessor(0);
+  auto &Reduction = *Legal.getReductionVars().begin();
+  PHINode *Count = Reduction.first;
+  Instruction *Update = Reduction.second.getLoopExitInstr();
+  Value *Step = IV->getIncomingValueForBlock(Header);
+  Value *TripCount = nullptr;
+  auto *ExitBranch = dyn_cast<UncondBrInst>(Exit->getTerminator());
+  if (!ExitBranch || ExitBranch->getSuccessor() != ZeroExit ||
+      !isa<ReturnInst>(ZeroExit->getTerminator()) ||
+      !hasSingleElement(Exit->phis()) ||
+      !match(Step, m_c_Add(m_Specific(IV), m_One())) ||
+      !match(Count->getIncomingValueForBlock(Preheader), m_ZeroInt()) ||
+      !match(Latch->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(Step),
+                            m_Value(TripCount))) ||
+      !isa<Argument>(TripCount) ||
+      !cast<Argument>(TripCount)->hasAttribute(Attribute::NoUndef) ||
+      TripCount->getType()->getIntegerBitWidth() < 3 ||
+      !match(ZeroGuard->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_EQ, m_Specific(TripCount),
+                            m_ZeroInt())))
+    return std::nullopt;
+  PHINode *Result = &*Exit->phis().begin();
+  if (Result->getIncomingValueForBlock(Header) != Update)
+    return std::nullopt;
+
+  TinyByteCount Tiny{IV, Count, Result, Update, TripCount, ZeroGuard, {}};
+  for (Instruction &I : *Header) {
+    if (&I == IV || &I == Count || &I == Step || &I == Latch ||
+        &I == Latch->getCondition() || isa<DbgInfoIntrinsic>(I))
+      continue;
+    if (auto *Load = dyn_cast<LoadInst>(&I)) {
+      if (!Load->isSimple() || mustSuppressSpeculation(*Load))
+        return std::nullopt;
+    } else if (!isa<GetElementPtrInst, ICmpInst, ZExtInst, TruncInst>(I) &&
+               !I.isBitwiseLogicOp() && I.getOpcode() != Instruction::Add)
+      return std::nullopt;
+    if (Tiny.Body.size() == 9 || is_contained(I.operands(), Step) ||
+        is_contained(I.operands(), Latch->getCondition()))
+      return std::nullopt;
+    Tiny.Body.push_back(&I);
+  }
+  if (!is_contained(Tiny.Body, Update))
+    return std::nullopt;
+  return Tiny;
+}
+
+void TinyByteCount::redirectBypass(Loop &L, BasicBlock &Entry, DominatorTree &DT,
+                                  ScalarEvolution &SE) {
+  using namespace PatternMatch;
+  BasicBlock *ScalarPH = L.getLoopPreheader();
+  auto *Bypass = dyn_cast<CondBrInst>(Entry.getTerminator());
+  BasicBlock *Guard = ZeroGuard->getParent();
+  if (!ScalarPH || !Bypass || Bypass->getSuccessor(0) != ScalarPH ||
+      !ScalarPH->hasNPredecessorsOrMore(2) ||
+      Entry.getSinglePredecessor() != Guard ||
+      ZeroGuard->getSuccessor(1) != &Entry ||
+      !match(Bypass->getCondition(),
+             m_SpecificICmp(ICmpInst::ICMP_ULT, m_Specific(TripCount),
+                            m_SpecificInt(4))))
+    return;
+
+  auto *Minimum = cast<ICmpInst>(Bypass->getCondition());
+  if (Minimum->getParent() != &Entry || &Entry.front() != Minimum ||
+      Minimum->getNextNode() != Bypass)
+    return;
+  for (Instruction *Inst : Body)
+    for (Value *Operand : Inst->operands())
+      if (auto *Def = dyn_cast<Instruction>(Operand))
+        if (Def->getParent() != L.getHeader() && !DT.dominates(Def, ZeroGuard))
+          return;
+
+  auto StartsAtZero = [&](PHINode *Phi) {
+    Value *Start = Phi->getIncomingValueForBlock(ScalarPH);
+    if (auto *Merge = dyn_cast<PHINode>(Start);
+        Merge && Merge->getParent() == ScalarPH)
+      Start = Merge->getIncomingValueForBlock(&Entry);
+    return match(Start, m_ZeroInt());
+  };
+  if (!StartsAtZero(IV) || !StartsAtZero(Count))
+    return;
+
+  BasicBlock *Exit = Result->getParent();
+  BasicBlock *ZeroExit = ZeroGuard->getSuccessor(0);
+  Function *F = Entry.getParent();
+  SE.forgetLcssaPhiWithNewPredecessor(&L, Result);
+  SE.forgetTopmostLoop(&L);
+  SE.forgetBlockAndLoopDispositions();
+
+  // The zero check moves to the existing less-than-four bypass. For a
+  // nonzero trip count the ladder only executes reached scalar iterations.
+  BasicBlock *TinyEntry =
+      BasicBlock::Create(F->getContext(), "scalar.tiny", F, &Entry);
+  BasicBlock *Steps[3];
+  for (BasicBlock *&BB : Steps)
+    BB = BasicBlock::Create(F->getContext(), "scalar.tiny.step", F, &Entry);
+  IRBuilder<>(TinyEntry).CreateCondBr(ZeroGuard->getCondition(), ZeroExit,
+                                     Steps[0]);
+  for (PHINode &Phi : ZeroExit->phis())
+    Phi.replaceIncomingBlockWith(Guard, TinyEntry);
+
+  Value *Partial = ConstantInt::get(Count->getType(), 0);
+  SmallVector<DominatorTree::UpdateType, 10> Updates = {
+      {DominatorTree::Delete, Guard, ZeroExit},
+      {DominatorTree::Delete, &Entry, ScalarPH},
+      {DominatorTree::Insert, Guard, TinyEntry},
+      {DominatorTree::Insert, TinyEntry, ZeroExit},
+      {DominatorTree::Insert, TinyEntry, Steps[0]},
+  };
+  for (unsigned I = 0; I != std::size(Steps); ++I) {
+    IRBuilder<> Builder(Steps[I]);
+    ValueToValueMapTy Map;
+    Map[IV] = ConstantInt::get(IV->getType(), I);
+    Map[Count] = Partial;
+    for (Instruction *Inst : Body) {
+      Instruction *Copy = Inst->clone();
+      Copy->dropUnknownNonDebugMetadata();
+      RemapInstruction(Copy, Map,
+                       RF_IgnoreMissingLocals | RF_NoModuleLevelChanges);
+      Builder.Insert(Copy, Inst->getName());
+      Map[Inst] = Copy;
+    }
+    Partial = Map[Update];
+    Result->addIncoming(Partial, Steps[I]);
+    Updates.push_back({DominatorTree::Insert, Steps[I], Exit});
+    if (I + 1 == std::size(Steps)) {
+      Builder.CreateBr(Exit);
+    } else {
+      Value *Done = Builder.CreateICmpEQ(
+          TripCount, ConstantInt::get(TripCount->getType(), I + 1));
+      Builder.CreateCondBr(Done, Exit, Steps[I + 1]);
+      Updates.push_back({DominatorTree::Insert, Steps[I], Steps[I + 1]});
+    }
+  }
+
+  Minimum->moveBefore(ZeroGuard->getIterator());
+  ZeroGuard->setCondition(Minimum);
+  ZeroGuard->setSuccessor(0, TinyEntry);
+  ScalarPH->removePredecessor(&Entry, /*KeepOneInputPHIs=*/true);
+  IRBuilder<>(Bypass).CreateBr(Bypass->getSuccessor(1));
+  Bypass->eraseFromParent();
+  DT.applyUpdates(Updates);
+}
+
 DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
     ElementCount BestVF, unsigned BestUF, VPlan &BestVPlan,
     bool HasRuntimeChecks, EpilogueVectorizationKind EpilogueVecKind,
@@ -8807,6 +8996,13 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   std::unique_ptr<VPlan> EpiPlan =
       LVP.selectBestEpiloguePlan(BestPlan, VF.Width, IC, ScalarEpilogueAllowed);
 
+  std::optional<TinyByteCount> TinyCount;
+  if (EpiPlan && VF.Width == FullByteCountVF && IC == 1 &&
+      EpiPlan->getSingleVF() == ElementCount::getFixed(4) &&
+      LVP.getCostModel().usesEfficientByteCount() && !Checks.hasChecks() &&
+      !UserVF.isVector() && !UserIC)
+    TinyCount = TinyByteCount::get(*L, LVL);
+
   // Destroy the cost model before executing any plan, so that code generation
   // cannot rely on cost-modeling decisions.
   LVP.clearCostModel();
@@ -8875,6 +9071,8 @@ bool LoopVectorizePass::processLoop(Loop *L) {
     LVP.executePlan(
         EpilogueVF, /*BestUF=*/1, BestEpiPlan, Checks.hasChecks(),
         LoopVectorizationPlanner::EpilogueVectorizationKind::Epilogue);
+    if (TinyCount)
+      TinyCount->redirectBypass(*L, *EntryBB, *DT, *PSE.getSE());
     DEBUG_WITH_TYPE(VerboseDebug, {
       dbgs() << "final fn:\n" << *L->getHeader()->getParent() << "\n";
     });

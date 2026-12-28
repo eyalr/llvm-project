@@ -9,6 +9,13 @@
 ; RUN: opt -passes=loop-vectorize,instcombine -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -vplan-verify-each -force-vector-width=4 -S %s | FileCheck %s --check-prefix=WIDTH4
 ; RUN: opt -passes=loop-vectorize,instcombine -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -vplan-verify-each -enable-epilogue-vectorization=false -S %s | FileCheck %s --check-prefix=NOEPILOGUE
 ; RUN: opt -passes=loop-vectorize,instcombine -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -vplan-verify-each -vectorizer-maximize-bandwidth=false -S %s | FileCheck %s --check-prefix=NOBANDWIDTH
+; RUN: opt -passes='require<scalar-evolution>,loop-vectorize,verify<domtree>,verify<loops>,verify<scalar-evolution>,verify' \
+; RUN:   -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each \
+; RUN:   -verify-dom-info -verify-loop-info -verify-scev -vplan-verify-each \
+; RUN:   -S %s | FileCheck %s --check-prefix=TINY
+; RUN: opt -passes='default<O3>' -mtriple=x86_64-unknown-linux-gnu \
+; RUN:   -mcpu=x86-64-v3 -verify-each -vplan-verify-each -S %s \
+; RUN:   | FileCheck %s --check-prefix=TINY-O3
 
 @sane_ctype = dso_local local_unnamed_addr constant <{ [128 x i8], [128 x i8] }> <{ [128 x i8] c"@@@@@@@@@AA@@A@@@@@@@@@@@@@@@@@@\01   \10   \10\10\08\10  \10 \02\02\02\02\02\02\02\02\02\02     \08 \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\08\08\80\10  \04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\04\10\10\80 @", [128 x i8] zeroinitializer }>, align 16
 @crosses_bit = internal constant <{ [24 x i8], [14 x i8], [18 x i8], [14 x i8], [186 x i8] }> <{ [24 x i8] zeroinitializer, [14 x i8] c"\02\02\02\02\02\02\02\02\02\02\02\02\02\02", [18 x i8] zeroinitializer, [14 x i8] c"\04\04\04\04\04\04\04\04\04\04\04\04\04\04", [186 x i8] zeroinitializer }>, align 1
@@ -17,6 +24,10 @@
 ; One population count covers all sixteen bytes in the main iteration.
 ; Both vector loops retain a 64-bit scalar total.
 define i64 @count_alnum(ptr readonly %src, i64 %n) {
+; Without noundef the trip count argument may be poison.
+; TINY-LABEL: define i64 @count_alnum(
+; TINY-NOT:     scalar.tiny
+; TINY:         ret i64
 ; CHECK-LABEL: define i64 @count_alnum(
 ; CHECK:         icmp ult i64 %n, 4
 ; CHECK:         icmp ult i64 %n, 16
@@ -321,5 +332,147 @@ exit:
   ret i64 %result
 }
 
+; Each tiny step reads only the corresponding reached byte. The clones drop
+; alias scopes and the original scalar cleanup retains them.
+define i64 @count_tiny_alnum(ptr readonly %src, i64 noundef %n) {
+; TINY-LABEL: define i64 @count_tiny_alnum(
+; TINY:         [[SMALL:%.*]] = icmp ult i64 %n, 4
+; TINY-NEXT:    br i1 [[SMALL]], label %scalar.tiny, label %iter.check
+; TINY:       scalar.tiny:
+; TINY-NEXT:    br i1 %empty, label %exit, label %[[FIRST:scalar.tiny.step]]
+; TINY:       [[FIRST]]:
+; TINY:         getelementptr inbounds {{.*}}ptr %src, i64 0
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         [[ONE:%.*]] = icmp eq i64 %n, 1
+; TINY-NEXT:    br i1 [[ONE]], label %[[DONE:[^,]+]], label %[[SECOND:scalar.tiny.step[0-9]+]]
+; TINY:       [[SECOND]]:
+; TINY:         getelementptr inbounds {{.*}}ptr %src, i64 1
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         [[TWO:%.*]] = icmp eq i64 %n, 2
+; TINY-NEXT:    br i1 [[TWO]], label %[[DONE]], label %[[THIRD:scalar.tiny.step[0-9]+]]
+; TINY:       [[THIRD]]:
+; TINY:         getelementptr inbounds {{.*}}ptr %src, i64 2
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         load i8, ptr %{{[^,]+}}, align 1{{$}}
+; TINY:         br label %[[DONE]]
+; TINY:       vector.body:
+; TINY:         load <16 x i8>
+; TINY:       vec.epilog.vector.body:
+; TINY:         load <4 x i8>
+; TINY:       vec.epilog.scalar.ph:
+; TINY-NOT:     scalar.tiny
+; TINY:         br label %loop
+; TINY:       loop:
+; TINY:         load i8, ptr %{{[^,]+}}, align 1, !alias.scope !{{[0-9]+}}, !noalias !{{[0-9]+}}
+; TINY-O3-LABEL: define i64 @count_tiny_alnum(
+; TINY-O3:       icmp ult i64 %n, 4
+; TINY-O3:       icmp eq i64 %n, 1
+; TINY-O3:       icmp eq i64 %n, 2
+; TINY-O3:       @llvm.ctpop.i16
+; TINY-O3:       @llvm.ctpop.i4
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader
+
+preheader:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %preheader ], [ %next, %loop ]
+  %count = phi i64 [ 0, %preheader ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1, !alias.scope !904, !noalias !905
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1, !alias.scope !905, !noalias !904
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
+; The zero guard's profile does not describe the new dispatch.
+define i64 @count_tiny_profiled(ptr readonly %src, i64 noundef %n) {
+; TINY-LABEL: define i64 @count_tiny_profiled(
+; TINY-NOT:     scalar.tiny
+; TINY:         ret i64
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader, !prof !900
+
+preheader:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %preheader ], [ %next, %loop ]
+  %count = phi i64 [ 0, %preheader ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %src, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
+; The new dispatch cannot bypass the computation in the preheader.
+define i64 @count_tiny_nonempty_preheader(ptr readonly %src, i64 noundef %n) {
+; TINY-LABEL: define i64 @count_tiny_nonempty_preheader(
+; TINY-NOT:     scalar.tiny
+; TINY:         ret i64
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader
+
+preheader:
+  %adjusted = getelementptr i8, ptr %src, i64 1
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %preheader ], [ %next, %loop ]
+  %count = phi i64 [ 0, %preheader ], [ %count.next, %loop ]
+  %src.ptr = getelementptr inbounds i8, ptr %adjusted, i64 %i
+  %byte = load i8, ptr %src.ptr, align 1
+  %index = zext i8 %byte to i64
+  %table.ptr = getelementptr inbounds i8, ptr @sane_ctype, i64 %index
+  %flags = load i8, ptr %table.ptr, align 1
+  %masked = and i8 %flags, 6
+  %class = icmp ne i8 %masked, 0
+  %increment = zext i1 %class to i64
+  %count.next = add i64 %count, %increment
+  %next = add nuw i64 %i, 1
+  %done = icmp eq i64 %next, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %result = phi i64 [ 0, %entry ], [ %count.next, %loop ]
+  ret i64 %result
+}
+
 !0 = distinct !{!0, !1}
 !1 = !{!"llvm.loop.vectorize.disable"}
+
+!900 = !{!"branch_weights", i32 1, i32 100}
+!901 = distinct !{!901, !"tiny count test"}
+!902 = distinct !{!902, !901, !"input"}
+!903 = distinct !{!903, !901, !"classification table"}
+!904 = !{!902}
+!905 = !{!903}
