@@ -967,6 +967,9 @@ private:
   /// The table lookup that must be eliminated to use the wider byte count VF.
   const LoadInst *WiderByteCountTableLoad = nullptr;
 
+  /// Whether this target can reduce the byte predicates with a cheap popcount.
+  bool UseEfficientByteCount = false;
+
   /// A map holding scalar costs for different vectorization factors. The
   /// presence of a cost for an instruction in the mapping indicates that the
   /// instruction will be scalarized when vectorizing with the associated
@@ -2438,6 +2441,36 @@ matchByteCountTableLoad(const Loop &L, const LoopVectorizationLegality &Legal,
                         const TargetTransformInfo &TTI, ElementCount VF);
 
 static constexpr ElementCount WiderByteCountVF = ElementCount::getFixed(8);
+static constexpr ElementCount FullByteCountVF = ElementCount::getFixed(16);
+
+static bool hasCheapByteCountPopcount(const TargetTransformInfo &TTI,
+                                      IntegerType *AccTy,
+                                      TTI::TargetCostKind CostKind) {
+  auto *MaskTy = IntegerType::get(AccTy->getContext(),
+                                  FullByteCountVF.getFixedValue());
+  IntrinsicCostAttributes Popcount(Intrinsic::ctpop, MaskTy, {MaskTy});
+  auto PopcountCost = TTI.getIntrinsicInstrCost(Popcount, CostKind);
+  auto AddCost = TTI.getArithmeticInstrCost(Instruction::Add, AccTy, CostKind);
+  return PopcountCost.isValid() && AddCost.isValid() && PopcountCost <= AddCost;
+}
+
+static bool canCountFullByteVector(const TargetTransformInfo &TTI, Type *AccTy,
+                                   TTI::TargetCostKind CostKind) {
+  LLVMContext &Ctx = AccTy->getContext();
+  auto *Bytes = VectorType::get(Type::getInt8Ty(Ctx), FullByteCountVF);
+  if (TTI.getNumberOfParts(Bytes) != 1)
+    return false;
+  auto CountCost = [&](ElementCount VF) {
+    auto *Mask = VectorType::get(Type::getInt1Ty(Ctx), VF);
+    return TTI.getExtendedReductionCost(Instruction::Add, /*IsUnsigned=*/true,
+                                        AccTy, Mask, /*FMF=*/{}, CostKind);
+  };
+  // Use one reduction if counting the entire byte vector costs less than
+  // counting two halves.
+  auto FullCost = CountCost(FullByteCountVF);
+  auto HalfCost = CountCost(WiderByteCountVF);
+  return FullCost.isValid() && HalfCost.isValid() && FullCost < 2 * HalfCost;
+}
 
 FixedScalableVFPair
 LoopVectorizationCostModel::computeMaxVF(ElementCount UserVF, unsigned UserIC) {
@@ -2518,8 +2551,20 @@ LoopVectorizationCostModel::computeMaxVF(ElementCount UserVF, unsigned UserIC) {
         Legal->isSafeForAnyVectorWidth()) {
       WiderByteCountTableLoad =
           matchByteCountTableLoad(*TheLoop, *Legal, TTI, WiderByteCountVF);
-      if (WiderByteCountTableLoad)
+      if (WiderByteCountTableLoad) {
         MaxVFs.FixedVF = WiderByteCountVF;
+        const auto &Reduction = *Legal->getReductionVars().begin();
+        auto *AccTy = cast<IntegerType>(Reduction.first->getType());
+        UseEfficientByteCount = hasCheapByteCountPopcount(TTI, AccTy,
+                                                         Config.CostKind);
+        if (UseEfficientByteCount && !UserIC &&
+            !Opts.force_target_max_vector_interleave.has_value() &&
+            (!MaxTC ||
+             MaxTC >= FullByteCountVF.getFixedValue() + RequiresScalarEpilogue) &&
+            TTI.isLegalToVectorizeReduction(Reduction.second, FullByteCountVF) &&
+            canCountFullByteVector(TTI, AccTy, Config.CostKind))
+          MaxVFs.FixedVF = FullByteCountVF;
+      }
     }
     return MaxVFs;
   }
@@ -3204,8 +3249,9 @@ std::unique_ptr<VPlan> LoopVectorizationPlanner::selectBestEpiloguePlan(
   for (auto &NextVF : ProfitableVFs) {
     // The wider byte count speeds up the main loop. Keep its narrower
     // epilogue candidates so short inputs can still use the smaller VF.
-    if (CM->WiderByteCountTableLoad && MainLoopVF == WiderByteCountVF &&
-        NextVF.Width == WiderByteCountVF)
+    if (CM->WiderByteCountTableLoad &&
+        ElementCount::isKnownLE(WiderByteCountVF, MainLoopVF) &&
+        ElementCount::isKnownLE(WiderByteCountVF, NextVF.Width))
       continue;
 
     // Skip candidate VFs without a corresponding VPlan.
@@ -3384,6 +3430,23 @@ LoopVectorizationPlanner::selectInterleaveCount(VPlan &Plan, ElementCount VF,
   MaxInterleaveCount = (VF.isScalar() ? Opts.force_target_max_scalar_interleave
                                       : Opts.force_target_max_vector_interleave)
                            .value_or(MaxInterleaveCount);
+
+  // A predicate count uses a scalar population count per vector part. Four
+  // parts can result in SLP repacking these counts into a vector operation,
+  // which can require several instructions on targets with cheaper scalar
+  // population count support. Use one full vector or two half vectors per
+  // iteration.
+  if (CM->UseEfficientByteCount &&
+      (VF == WiderByteCountVF || VF == FullByteCountVF) &&
+      !Config.getHints().getInterleave() &&
+      !Opts.force_target_max_vector_interleave.has_value() &&
+      any_of(make_isa_range<VPReductionPHIRecipe>(
+                 Plan.getVectorLoopRegion()->getEntryBasicBlock()->phis()),
+             [](const VPReductionPHIRecipe &Phi) {
+               return Phi.isInLoop() && Phi.getRecurrenceKind() == RecurKind::Add;
+             }))
+    MaxInterleaveCount =
+        std::min(MaxInterleaveCount, VF == FullByteCountVF ? 1u : 2u);
 
   // Try to get the exact trip count, or an estimate based on profiling data or
   // ConstantMax from PSE, failing that.
@@ -5093,9 +5156,17 @@ void LoopVectorizationPlanner::plan(ElementCount UserVF, unsigned UserIC) {
 
   if (CM->WiderByteCountTableLoad) {
     // Keep the usual plans available if the wider byte count fails to lower.
-    buildVPlans(*VPlan1, ElementCount::getFixed(1),
-                MaxFactors.FixedVF.divideCoefficientBy(2));
-    buildVPlans(*VPlan1, MaxFactors.FixedVF, MaxFactors.FixedVF);
+    constexpr ElementCount NarrowVF = WiderByteCountVF.divideCoefficientBy(2);
+    if (CM->UseEfficientByteCount) {
+      buildVPlans(*VPlan1, ElementCount::getFixed(1),
+                  NarrowVF.divideCoefficientBy(2));
+      buildVPlans(*VPlan1, NarrowVF, NarrowVF);
+    } else {
+      buildVPlans(*VPlan1, ElementCount::getFixed(1), NarrowVF);
+    }
+    buildVPlans(*VPlan1, WiderByteCountVF, WiderByteCountVF);
+    if (MaxFactors.FixedVF == FullByteCountVF)
+      buildVPlans(*VPlan1, FullByteCountVF, FullByteCountVF);
   } else {
     buildVPlans(*VPlan1, ElementCount::getFixed(1), MaxFactors.FixedVF);
   }
@@ -6462,6 +6533,7 @@ struct ByteClassification {
   struct Range {
     unsigned Begin;
     unsigned End; // Exclusive.
+    unsigned IgnoredBit = 0;
   };
 
   std::array<unsigned, 2> Outputs;
@@ -6751,7 +6823,8 @@ static void lowerByteClassificationTables(
     TTI::TargetCostKind CostKind, const Loop &L,
     std::optional<unsigned> VScaleForTuning,
     const SmallPtrSetImpl<const LoadInst *> &DeferredByteTableLoads,
-    SmallPtrSetImpl<const LoadInst *> &LoweredByteTableLoads) {
+    SmallPtrSetImpl<const LoadInst *> &LoweredByteTableLoads,
+    const LoadInst *WiderCountLoad) {
   if (Range.Start.isScalar())
     return;
 
@@ -6864,20 +6937,34 @@ static void lowerByteClassificationTables(
                    : std::pair{SelectCost, false};
       };
 
-      auto RangeCost = [&](unsigned Class, ElementCount VF) -> InstructionCost {
-        auto &Runs = Ranges[Class];
+      auto GetRangeTest = [](ByteClassification::Range Run, bool Signed) {
+        constexpr unsigned SignBit = NumBytes / 2;
+        unsigned Begin = Run.Begin, End = Run.End;
+        if (End == Begin + 1)
+          return std::tuple{ICmpInst::ICMP_EQ, 0u, Begin};
+        if (End == NumBytes)
+          return std::tuple{ICmpInst::ICMP_UGE, 0u, Begin};
+        unsigned Width = End - Begin;
+        if (Signed && Begin)
+          // Flipping the sign bit of the offset also flips the sign bit of
+          // the difference. This implements the unsigned range test.
+          return std::tuple{ICmpInst::ICMP_SLT, Begin ^ SignBit, Width ^ SignBit};
+        return std::tuple{ICmpInst::ICMP_ULT, Begin, Width};
+      };
+      auto RangeCost = [&](unsigned Class, ElementCount VF,
+                           ArrayRef<ByteClassification::Range> Runs,
+                           bool Signed) -> InstructionCost {
         if (Runs.size() > MaxRanges)
           return InstructionCost::getInvalid();
         auto *Bytes = VectorType::get(ByteTy, VF);
         auto *Preds = CmpInst::makeCmpResultType(Bytes);
         InstructionCost Cost = 0;
-        for (auto [Begin, End] : Runs) {
-          auto Pred = ICmpInst::ICMP_ULT;
-          if (End == Begin + 1)
-            Pred = ICmpInst::ICMP_EQ;
-          else if (End == NumBytes)
-            Pred = ICmpInst::ICMP_UGE;
-          else if (Begin)
+        for (auto Run : Runs) {
+          auto [Pred, Offset, Bound] = GetRangeTest(Run, Signed);
+          if (Run.IgnoredBit)
+            Cost +=
+                TTI.getArithmeticInstrCost(Instruction::And, Bytes, CostKind);
+          if (Offset)
             Cost +=
                 TTI.getArithmeticInstrCost(Instruction::Sub, Bytes, CostKind);
           Cost += TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds, Pred,
@@ -6893,21 +6980,64 @@ static void lowerByteClassificationTables(
         return Cost;
       };
 
-      unsigned Class =
-          RangeCost(0, Range.Start) < RangeCost(1, Range.Start) ? 0 : 1;
+      auto ChosenRanges = Ranges;
+      std::array<bool, 2> UseSigned{};
+      for (unsigned Class : {0u, 1u}) {
+        auto &Best = ChosenRanges[Class];
+        auto BestCost = RangeCost(Class, Range.Start, Best, /*Signed=*/false);
+        if (Load != WiderCountLoad)
+          continue;
+        auto TryRangeForm = [&](ArrayRef<ByteClassification::Range> Candidate,
+                                bool Signed) {
+          auto Cost = RangeCost(Class, Range.Start, Candidate, Signed);
+          if (Cost.isValid() && (!BestCost.isValid() || Cost < BestCost)) {
+            BestCost = Cost;
+            Best.assign(Candidate.begin(), Candidate.end());
+            UseSigned[Class] = Signed;
+          }
+        };
+        ArrayRef<ByteClassification::Range> Original = Ranges[Class];
+        TryRangeForm(Original, /*Signed=*/true);
+
+        // Fold identical runs that differ by one bit of the input. The lower
+        // run must stay in a single block with that bit clear, so clearing it
+        // selects exactly the two original runs.
+        for (unsigned I = 0; I != Original.size(); ++I) {
+          const auto &Run = Original[I];
+          for (unsigned J = I + 1; J != Original.size(); ++J) {
+            const auto &Other = Original[J];
+            unsigned Bit = Run.Begin ^ Other.Begin;
+            if (!isPowerOf2_32(Bit) || (Run.Begin ^ (Run.End - 1)) >= Bit ||
+                Run.End - Run.Begin != Other.End - Other.Begin)
+              continue;
+            SmallVector<ByteClassification::Range, MaxRanges> Candidate(
+                Original);
+            Candidate[I].IgnoredBit = Bit;
+            Candidate.erase(Candidate.begin() + J);
+            TryRangeForm(Candidate, /*Signed=*/false);
+            TryRangeForm(Candidate, /*Signed=*/true);
+          }
+        }
+      }
+      auto ChosenCost = [&](unsigned Class, ElementCount VF) {
+        return RangeCost(Class, VF, ChosenRanges[Class], UseSigned[Class]);
+      };
+      unsigned Class = ChosenCost(0, Range.Start) < ChosenCost(1, Range.Start)
+                           ? 0
+                           : 1;
       auto LookupCost = TTI.getInstructionCost(Load, CostKind) +
                         TTI.getInstructionCost(Lookup->GEP, CostKind);
       if (!LookupCost.isValid())
         continue;
       bool UseMask =
-          !Ranges[Class].empty() &&
+          !ChosenRanges[Class].empty() &&
           ResultCost(Class, VectorType::get(ByteTy, Range.Start)).second;
       auto IsProfitable = [&](ElementCount VF) {
         if (IsDeferred &&
             ProfiledRunLength < estimateElementCount(VF, VScaleForTuning))
           return false;
         auto *Bytes = VectorType::get(ByteTy, VF);
-        InstructionCost Cost = RangeCost(Class, VF);
+        InstructionCost Cost = ChosenCost(Class, VF);
         InstructionCost PredicateCost = 0;
         if (Classification->FoldedPredicate && !AdditionalMember) {
           // The old plan would still perform these varying operations after
@@ -6936,7 +7066,7 @@ static void lowerByteClassificationTables(
               TTI::VectorInstrContext::Load);
         if (!Cost.isValid() || !OriginalCost.isValid() ||
             TTI.getNumberOfParts(Bytes) != 1 ||
-            (!Ranges[Class].empty() &&
+            (!ChosenRanges[Class].empty() &&
              UseMask != ResultCost(Class, Bytes).second) ||
             Cost >= OriginalCost)
           return false;
@@ -6971,23 +7101,19 @@ static void lowerByteClassificationTables(
       // A lookup through an undef but in-bounds byte index can return one
       // concrete table entry. Freeze the byte so that comparisons and
       // downstream users of the classification agree on that entry.
-      if (!Ranges[Class].empty() || Toggle)
+      if (!ChosenRanges[Class].empty() || Toggle)
         Byte = Widen(Instruction::Freeze, Byte);
       VPValue *Condition = nullptr;
-      for (auto [Begin, End] : Ranges[Class]) {
-        VPValue *InRange;
-        if (End == Begin + 1) {
-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
-                          ICmpInst::ICMP_EQ);
-        } else if (End == NumBytes) {
-          InRange = Widen(Instruction::ICmp, {Byte, Constant(Begin)},
-                          ICmpInst::ICMP_UGE);
-        } else {
-          VPValue *Offset =
-              Begin ? Widen(Instruction::Sub, {Byte, Constant(Begin)}) : Byte;
-          InRange = Widen(Instruction::ICmp, {Offset, Constant(End - Begin)},
-                          ICmpInst::ICMP_ULT);
-        }
+      for (auto Run : ChosenRanges[Class]) {
+        auto [Pred, Offset, Bound] = GetRangeTest(Run, UseSigned[Class]);
+        VPValue *Input = Byte;
+        if (Run.IgnoredBit)
+          Input = Widen(Instruction::And,
+                        {Input, Constant((NumBytes - 1) ^ Run.IgnoredBit)});
+        if (Offset)
+          Input = Widen(Instruction::Sub, {Input, Constant(Offset)});
+        VPValue *InRange =
+            Widen(Instruction::ICmp, {Input, Constant(Bound)}, Pred);
         Condition =
             Condition ? Widen(Instruction::Or, {Condition, InRange}) : InRange;
       }
@@ -7130,13 +7256,20 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
   SmallPtrSet<const LoadInst *, 4> LoweredByteTableLoads;
   bool MustEliminateTableLoads =
       Range.Start.isVector() && hasDeferredByteTableLoads();
+  const LoadInst *WiderLoad =
+      Range.Start == WiderByteCountVF || Range.Start == FullByteCountVF
+          ? CM->WiderByteCountTableLoad
+          : nullptr;
+  const LoadInst *CountLoad = nullptr;
+  if (CM->UseEfficientByteCount)
+    CountLoad = Range.Start == WiderByteCountVF.divideCoefficientBy(2)
+                    ? CM->WiderByteCountTableLoad
+                    : WiderLoad;
   if (!OrigLoop->getHeader()->getParent()->hasOptSize())
     RUN_VPLAN_PASS(lowerByteClassificationTables, *Plan, Range, TTI,
                    Config.CostKind, *OrigLoop, Config.getVScaleForTuning(),
-                   DeferredByteTableLoads, LoweredByteTableLoads);
+                   DeferredByteTableLoads, LoweredByteTableLoads, CountLoad);
 
-  const LoadInst *WiderLoad =
-      Range.Start == WiderByteCountVF ? CM->WiderByteCountTableLoad : nullptr;
   if (WiderLoad && !LoweredByteTableLoads.contains(WiderLoad))
     return nullptr;
 
@@ -7159,6 +7292,52 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
         if (Load && (Load == WiderLoad || DeferredByteTableLoads.contains(Load)))
           return nullptr;
       }
+
+  if (CountLoad && LoweredByteTableLoads.contains(CountLoad)) {
+    // The selected byte count reduction adds groups of zero-or-one increments.
+    // Reduce each group in the vector loop with a population count and keep
+    // the running total in its original integer type.
+    assert(Legal->getReductionVars().size() == 1 && "Expected a single count");
+    const auto &Descriptor = Legal->getReductionVars().begin()->second;
+    for (VPReductionPHIRecipe &Phi : make_early_inc_range(
+             make_isa_range<VPReductionPHIRecipe>(
+                 LoopRegion->getEntryBasicBlock()->phis()))) {
+      if (Phi.isInLoop() || Phi.hasUsesOutsideReductionChain() ||
+          Phi.getRecurrenceKind() != RecurKind::Add ||
+          Phi.getScalarType() != Descriptor.getRecurrenceType())
+        continue;
+      auto *PhiTy = Phi.getScalarType();
+      auto *PredTy = VectorType::get(Type::getInt1Ty(PhiTy->getContext()),
+                                      Range.Start);
+      auto *AccTy = VectorType::get(PhiTy, Range.Start);
+      auto VecCost =
+          TTI.getCastInstrCost(Instruction::ZExt, AccTy, PredTy,
+                               TTI::CastContextHint::None, Config.CostKind) +
+          TTI.getArithmeticInstrCost(Instruction::Add, AccTy, Config.CostKind);
+      auto InLoopCost =
+          TTI.getExtendedReductionCost(Instruction::Add, /*IsUnsigned=*/true,
+                                       PhiTy, PredTy, /*FMF=*/{},
+                                       Config.CostKind) +
+          TTI.getArithmeticInstrCost(Instruction::Add, PhiTy, Config.CostKind);
+      if (!InLoopCost.isValid() || !VecCost.isValid() || InLoopCost >= VecCost)
+        continue;
+      auto *NewPhi = new VPReductionPHIRecipe(
+          cast<PHINode>(Phi.getUnderlyingValue()), RecurKind::Add,
+          *Phi.getStartValue(), *Phi.getBackedgeValue(), RdxInLoop{}, Phi);
+      NewPhi->insertBefore(&Phi);
+      Phi.replaceAllUsesWith(NewPhi);
+      Phi.eraseFromParent();
+      RUN_VPLAN_PASS(VPlanTransforms::createInLoopReductionRecipes, *Plan,
+                     Range.Start);
+      break;
+    }
+  }
+
+  if (Range.Start == FullByteCountVF && WiderLoad &&
+      !any_of(make_isa_range<VPReductionPHIRecipe>(
+                  LoopRegion->getEntryBasicBlock()->phis()),
+              [](const VPReductionPHIRecipe &Phi) { return Phi.isInLoop(); }))
+    return nullptr;
 
   RUN_VPLAN_PASS(VPlanTransforms::makeMemOpWideningDecisions, *Plan, Range,
                  RecipeBuilder, CostCtx);
