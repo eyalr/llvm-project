@@ -398,12 +398,12 @@ struct VPlanTransforms {
 
   /// Check if all loads in the loop are dereferenceable. Iterates over the
   /// loop body blocks reachable from \p HeaderVPBB. Returns false if any
-  /// non-dereferenceable load is found.
-  static bool areAllLoadsDereferenceable(VPBasicBlock *HeaderVPBB,
-                                         Loop *TheLoop,
-                                         PredicatedScalarEvolution &PSE,
-                                         DominatorTree &DT,
-                                         AssumptionCache *AC);
+  /// non-dereferenceable load is found, except byte table loads that are
+  /// recorded in \p DeferredByteTableLoads for removal during recipe building.
+  static bool areAllLoadsDereferenceable(
+      VPBasicBlock *HeaderVPBB, Loop *TheLoop, PredicatedScalarEvolution &PSE,
+      DominatorTree &DT, AssumptionCache *AC,
+      SmallPtrSetImpl<const LoadInst *> *DeferredByteTableLoads);
 
   /// If a single exit has multiple conditions combined together, split them
   /// and create new exiting blocks. Currently limited to a single exit in the
@@ -419,11 +419,11 @@ struct VPlanTransforms {
   /// supported: all memory ops except the load feeding the uncountable exit
   /// condition are masked to the lanes before the first exiting lane, and the
   /// scalar loop resumes at that lane.
-  LLVM_ABI_FOR_TEST static bool
-  handleUncountableExits(VPlan &Plan, OptimizationRemarkEmitter *ORE,
-                         Loop *TheLoop, PredicatedScalarEvolution &PSE,
-                         DominatorTree &DT, AssumptionCache *AC,
-                         const VFSelectionContext &Config);
+  LLVM_ABI_FOR_TEST static bool handleUncountableExits(
+      VPlan &Plan, OptimizationRemarkEmitter *ORE, Loop *TheLoop,
+      PredicatedScalarEvolution &PSE, DominatorTree &DT, AssumptionCache *AC,
+      const VFSelectionContext &Config,
+      SmallPtrSetImpl<const LoadInst *> *DeferredByteTableLoads = nullptr);
 
   /// Disconnect countable early exits from the loop.
   LLVM_ABI_FOR_TEST static void handleCountableEarlyExits(VPlan &Plan);

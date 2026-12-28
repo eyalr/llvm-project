@@ -1247,11 +1247,10 @@ void VPlanTransforms::createInLoopReductionRecipes(VPlan &Plan,
     R->eraseFromParent();
 }
 
-bool VPlanTransforms::areAllLoadsDereferenceable(VPBasicBlock *HeaderVPBB,
-                                                 Loop *TheLoop,
-                                                 PredicatedScalarEvolution &PSE,
-                                                 DominatorTree &DT,
-                                                 AssumptionCache *AC) {
+bool VPlanTransforms::areAllLoadsDereferenceable(
+    VPBasicBlock *HeaderVPBB, Loop *TheLoop, PredicatedScalarEvolution &PSE,
+    DominatorTree &DT, AssumptionCache *AC,
+    SmallPtrSetImpl<const LoadInst *> *DeferredByteTableLoads) {
   ScalarEvolution &SE = *PSE.getSE();
   const DataLayout &DL = TheLoop->getHeader()->getDataLayout();
   for (VPBasicBlock *VPBB : vp_rpo_plain_cfg_loop_body(HeaderVPBB)) {
@@ -1271,22 +1270,24 @@ bool VPlanTransforms::areAllLoadsDereferenceable(VPBasicBlock *HeaderVPBB,
       // Get the pointer SCEV for dereferenceability checking.
       VPValue *Ptr = VPI->getOperand(0);
       const SCEV *PtrSCEV = vputils::getSCEVExprForVPValue(Ptr, PSE, TheLoop);
-      if (isa<SCEVCouldNotCompute>(PtrSCEV)) {
-        LLVM_DEBUG(dbgs() << "LV: Not vectorizing: Found non-dereferenceable "
-                             "load with SCEVCouldNotCompute pointer\n");
-        return false;
+      auto *Load = cast<LoadInst>(VPI->getUnderlyingValue());
+      if (!isa<SCEVCouldNotCompute>(PtrSCEV)) {
+        const SCEV *SizeSCEV = SE.getStoreSizeOfExpr(
+            DL.getIndexType(PtrSCEV->getType()), VPI->getScalarType());
+        SmallVector<const SCEVPredicate *> Preds;
+        if (isDereferenceableAndAlignedInLoop(PtrSCEV, Load->getAlign(),
+                                              SizeSCEV, TheLoop, SE, DT, AC,
+                                              &Preds))
+          continue;
       }
 
-      // Check dereferenceability using the SCEV-based version.
-      Type *LoadTy = VPI->getScalarType();
-      const SCEV *SizeSCEV =
-          SE.getStoreSizeOfExpr(DL.getIndexType(PtrSCEV->getType()), LoadTy);
-      auto *Load = cast<LoadInst>(VPI->getUnderlyingValue());
-      SmallVector<const SCEVPredicate *> Preds;
-      if (isDereferenceableAndAlignedInLoop(PtrSCEV, Load->getAlign(), SizeSCEV,
-                                            TheLoop, SE, DT, AC, &Preds))
+      // An indexed table address may have no SCEV. Only defer such a load
+      // when it is a candidate for removal by byte classification.
+      if (DeferredByteTableLoads &&
+          isEarlyExitByteClassificationTableLoad(*Load, *TheLoop)) {
+        DeferredByteTableLoads->insert(Load);
         continue;
-
+      }
       return false;
     }
   }

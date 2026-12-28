@@ -89,6 +89,7 @@
 #include "llvm/Analysis/CycleAnalysis.h"
 #include "llvm/Analysis/DemandedBits.h"
 #include "llvm/Analysis/GlobalsModRef.h"
+#include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/LoopAccessAnalysis.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -6115,6 +6116,7 @@ static bool verifyExecutionFrequenciesMatchBFI(VPlan &Plan, Loop *OrigLoop,
 #endif
 
 VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan1() {
+  DeferredByteTableLoads.clear();
   bool IsInnerLoop = OrigLoop->isInnermost();
 
   // Set up loop versioning for inner loops with memory runtime checks.
@@ -6199,8 +6201,8 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan1() {
       return nullptr;
 
     if (!RUN_VPLAN_PASS(VPlanTransforms::handleUncountableExits, *VPlan0, ORE,
-                        OrigLoop, PSE, *DT, Legal->getAssumptionCache(),
-                        Config)) {
+                        OrigLoop, PSE, *DT, Legal->getAssumptionCache(), Config,
+                        &DeferredByteTableLoads)) {
       return nullptr;
     }
   } else {
@@ -6277,24 +6279,30 @@ struct ByteClassification {
   std::array<SmallVector<Range, MaxRanges>, 2> Ranges;
   bool Toggle;
 
-  static std::optional<ByteClassification> get(Constant *Initializer,
-                                               Type *ByteTy, unsigned IndexBits,
-                                               const DataLayout &DL,
-                                               unsigned Mask);
+  static std::optional<ByteClassification>
+  get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
+      const DataLayout &DL, unsigned Mask,
+      std::optional<unsigned> AdditionalMember = std::nullopt);
+};
+
+struct ByteTableAddress {
+  GlobalVariable *Table;
+  Value *Index;
+  unsigned IndexBits;
 };
 
 struct ByteTableLookup {
   LoadInst *Load;
   GetElementPtrInst *GEP;
-  GlobalVariable *Table;
+  ByteTableAddress Address;
   VPValue *Byte;
-  unsigned IndexBits;
 };
 } // namespace
 
 std::optional<ByteClassification>
 ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
-                        const DataLayout &DL, unsigned Mask) {
+                        const DataLayout &DL, unsigned Mask,
+                        std::optional<unsigned> AdditionalMember) {
   // Recognize two constant outputs or a map that toggles fixed input bits
   // for one byte class. The latter also handles identity-or-case mappings.
   std::array<unsigned, NumBytes> Values;
@@ -6305,6 +6313,8 @@ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
     if (!C)
       return std::nullopt;
     Values[I] = C->getZExtValue() & Mask;
+    if (AdditionalMember)
+      Values[I] = Values[I] != 0 || I == *AdditionalMember;
     if (Outputs.size() <= 2 && !is_contained(Outputs, Values[I]))
       Outputs.push_back(Values[I]);
     if (Toggles.size() <= 2 && !is_contained(Toggles, Values[I] ^ I))
@@ -6340,25 +6350,13 @@ ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
   return Result;
 }
 
-static std::optional<ByteTableLookup>
-matchByteTableLookup(VPInstruction &TableLoad) {
-  auto *Load = dyn_cast_or_null<LoadInst>(TableLoad.getUnderlyingValue());
-  if (!Load || !Load->isSimple() || !Load->getType()->isIntegerTy(8) ||
-      TableLoad.getNumUsers() == 0)
-    return std::nullopt;
-
-  auto *Ptr = dyn_cast<VPInstruction>(TableLoad.getOperand(0));
-  if (!Ptr || Ptr->getOpcode() != Instruction::GetElementPtr)
-    return std::nullopt;
-  auto *GEP = dyn_cast_or_null<GetElementPtrInst>(Ptr->getUnderlyingValue());
-  if (!GEP)
+static std::optional<ByteTableAddress>
+matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP) {
+  if (!Load->isSimple() || !Load->getType()->isIntegerTy(8))
     return std::nullopt;
 
   auto *Table = dyn_cast<GlobalVariable>(GEP->getPointerOperand());
   if (!Table || !Table->isConstant() || !Table->hasDefinitiveInitializer())
-    return std::nullopt;
-  auto *VPTable = dyn_cast<VPIRValue>(Ptr->getOperand(0));
-  if (!VPTable || VPTable->getValue() != Table)
     return std::nullopt;
 
   const DataLayout &DL = Load->getDataLayout();
@@ -6376,11 +6374,69 @@ matchByteTableLookup(VPInstruction &TableLoad) {
       !Offset.isZero() || VariableOffsets.size() != 1 ||
       !VariableOffsets.front().second.isOne())
     return std::nullopt;
-  Value *Index = VariableOffsets.front().first;
+  return ByteTableAddress{Table, VariableOffsets.front().first, IndexBits};
+}
+
+// Use the ratio of continuation to early exits as a run-length estimate.
+static uint64_t getProfiledByteScanRunLength(const CondBrInst *Br,
+                                             const Loop &L) {
+  if (!Br || !L.contains(Br->getParent()))
+    return 0;
+  bool TrueContinues = L.contains(Br->getSuccessor(0));
+  if (TrueContinues == L.contains(Br->getSuccessor(1)))
+    return 0;
+  uint64_t TrueWeight, FalseWeight;
+  if (!extractBranchWeights(*Br, TrueWeight, FalseWeight))
+    return 0;
+  uint64_t ContinueWeight = TrueContinues ? TrueWeight : FalseWeight;
+  uint64_t ExitWeight = TrueContinues ? FalseWeight : TrueWeight;
+  if (!ContinueWeight)
+    return 0;
+  return ExitWeight ? divideCeil(ContinueWeight, ExitWeight)
+                    : std::numeric_limits<uint64_t>::max();
+}
+
+bool llvm::isEarlyExitByteClassificationTableLoad(LoadInst &Load,
+                                                  const Loop &L) {
+  if (Load.getFunction()->hasOptSize() || mustSuppressSpeculation(Load) ||
+      getProfiledByteScanRunLength(
+          dyn_cast<CondBrInst>(Load.getParent()->getTerminator()), L) <= 1)
+    return false;
+  auto *GEP = dyn_cast<GetElementPtrInst>(Load.getPointerOperand());
+  if (!GEP)
+    return false;
+  auto Address = matchByteTableAddress(&Load, GEP);
+  if (!Address || !isa<ZExtInst>(Address->Index))
+    return false;
+  Value *Byte = Address->Index;
+  while (auto *Ext = dyn_cast<ZExtInst>(Byte))
+    Byte = Ext->getOperand(0);
+  return Byte->getType()->isIntegerTy(8);
+}
+
+static std::optional<ByteTableLookup>
+matchByteTableLookup(VPInstruction &TableLoad) {
+  auto *Load = dyn_cast_or_null<LoadInst>(TableLoad.getUnderlyingValue());
+  if (!Load || TableLoad.getNumUsers() == 0)
+    return std::nullopt;
+
+  auto *Ptr = dyn_cast<VPInstruction>(TableLoad.getOperand(0));
+  if (!Ptr || Ptr->getOpcode() != Instruction::GetElementPtr)
+    return std::nullopt;
+  auto *GEP = dyn_cast_or_null<GetElementPtrInst>(Ptr->getUnderlyingValue());
+  if (!GEP)
+    return std::nullopt;
+  auto Address = matchByteTableAddress(Load, GEP);
+  if (!Address)
+    return std::nullopt;
+  auto *VPTable = dyn_cast<VPIRValue>(Ptr->getOperand(0));
+  if (!VPTable || VPTable->getValue() != Address->Table)
+    return std::nullopt;
+
   VPValue *Byte = nullptr;
   for (unsigned I = 1; I < Ptr->getNumOperandsWithoutMask(); ++I) {
     VPValue *V = Ptr->getOperand(I);
-    if (V->getUnderlyingValue() != Index ||
+    if (V->getUnderlyingValue() != Address->Index ||
         V->getScalarType()->getIntegerBitWidth() <= 8)
       continue;
     while (auto *Ext = dyn_cast<VPInstruction>(V)) {
@@ -6393,15 +6449,41 @@ matchByteTableLookup(VPInstruction &TableLoad) {
   }
   if (!Byte)
     return std::nullopt;
-  return ByteTableLookup{Load, GEP, Table, Byte, IndexBits};
+  return ByteTableLookup{Load, GEP, *Address, Byte};
+}
+
+// Follow the classification to the scalar branch whose profile will be
+// used for the vector candidate.
+static uint64_t getProfiledByteScanRunLength(const VPInstruction &Root,
+                                             const Loop &L) {
+  const Value *Condition = Root.getUnderlyingValue();
+  if (!Condition)
+    return 0;
+  if (!Condition->getType()->isIntegerTy(1)) {
+    const Use *U = Condition->getSingleUndroppableUse();
+    const auto *Test = U ? dyn_cast<ICmpInst>(U->getUser()) : nullptr;
+    if (!Test || !Test->isEquality() ||
+        !isa<ConstantInt>(Test->getOperand(1 - U->getOperandNo())))
+      return 0;
+    Condition = Test;
+  }
+
+  const Use *U = Condition->getSingleUndroppableUse();
+  const auto *Br = U ? dyn_cast<CondBrInst>(U->getUser()) : nullptr;
+  return Br && Br->getCondition() == Condition
+             ? getProfiledByteScanRunLength(Br, L)
+             : 0;
 }
 
 // A byte lookup can be much more expensive to vectorize than to scalarize.
 // Replace small byte classes with comparisons in the vector plan. The scalar
 // fallback and remainder keep the original table lookup.
-static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
-                                          const TargetTransformInfo &TTI,
-                                          TTI::TargetCostKind CostKind) {
+static void lowerByteClassificationTables(
+    VPlan &Plan, VFRange &Range, const TargetTransformInfo &TTI,
+    TTI::TargetCostKind CostKind, const Loop &L,
+    std::optional<unsigned> VScaleForTuning,
+    const SmallPtrSetImpl<const LoadInst *> &DeferredByteTableLoads,
+    SmallPtrSetImpl<const LoadInst *> &LoweredByteTableLoads) {
   if (Range.Start.isScalar())
     return;
 
@@ -6417,6 +6499,7 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
       if (!Lookup)
         continue;
       auto *Load = Lookup->Load;
+      bool IsDeferred = DeferredByteTableLoads.contains(Load);
       VPValue *Byte = Lookup->Byte;
 
       // A table can hold several flags. Classify the masked values when only
@@ -6434,10 +6517,38 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
 
       Type *ByteTy = Load->getType();
       auto Classification = ByteClassification::get(
-          Lookup->Table->getInitializer(), ByteTy, Lookup->IndexBits,
-          Load->getDataLayout(), Mask);
+          Lookup->Address.Table->getInitializer(), ByteTy,
+          Lookup->Address.IndexBits, Load->getDataLayout(), Mask);
+      if (!Classification && IsDeferred) {
+        // Folding an exception into the predicate can make one of the byte
+        // classes small enough to express as ranges. Only consume the table
+        // result when the comparison and disjunction are its sole users.
+        auto *Test = dyn_cast_or_null<VPInstruction>(Root->getSingleUser());
+        if (!Test || !match(static_cast<VPValue *>(Test),
+                            m_SpecificICmp(ICmpInst::ICMP_NE, m_Specific(Root),
+                                           m_ZeroInt())))
+          continue;
+        auto *Union = dyn_cast_or_null<VPInstruction>(Test->getSingleUser());
+        const APInt *Exception;
+        if (!Union || !match(Union, m_c_Binary<Instruction::Or>(
+                                        m_Specific(Test),
+                                        m_SpecificICmp(ICmpInst::ICMP_EQ,
+                                                       m_Specific(Byte),
+                                                       m_APInt(Exception)))))
+          continue;
+        Classification = ByteClassification::get(
+            Lookup->Address.Table->getInitializer(), ByteTy,
+            Lookup->Address.IndexBits, Load->getDataLayout(), Mask,
+            Exception->getZExtValue());
+        Root = Union;
+      }
       if (!Classification)
         continue;
+      uint64_t ProfiledRunLength =
+          IsDeferred ? getProfiledByteScanRunLength(*Root, L) : 0;
+      if (IsDeferred && ProfiledRunLength <= 1)
+        continue;
+      bool IsPredicate = Root->getScalarType()->isIntegerTy(1);
       const auto &Result = Classification->Outputs;
       const auto &Ranges = Classification->Ranges;
       bool Toggle = Classification->Toggle;
@@ -6447,6 +6558,12 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
       bool NeedsAnd = Diff != 1 && Diff != 255;
       auto ResultCost = [&](unsigned Class, VectorType *Bytes) {
         auto *Preds = CmpInst::makeCmpResultType(Bytes);
+        if (IsPredicate)
+          return std::pair{Result[Class]
+                               ? InstructionCost(0)
+                               : TTI.getArithmeticInstrCost(Instruction::Xor,
+                                                            Preds, CostKind),
+                           false};
         auto SelectCost =
             TTI.getCmpSelInstrCost(Instruction::Select, Bytes, Preds,
                                    ICmpInst::BAD_ICMP_PREDICATE, CostKind);
@@ -6507,6 +6624,9 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
           !Ranges[Class].empty() &&
           ResultCost(Class, VectorType::get(ByteTy, Range.Start)).second;
       auto IsProfitable = [&](ElementCount VF) {
+        if (IsDeferred &&
+            ProfiledRunLength < estimateElementCount(VF, VScaleForTuning))
+          return false;
         auto *Bytes = VectorType::get(ByteTy, VF);
         InstructionCost Cost = RangeCost(Class, VF);
         if (!Cost.isValid() || TTI.getNumberOfParts(Bytes) != 1 ||
@@ -6567,8 +6687,13 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
         Condition =
             Condition ? Widen(Instruction::Or, {Condition, InRange}) : InRange;
       }
-      VPValue *New = Constant(Result[1 - Class]);
-      if (Condition && UseMask) {
+      VPValue *New =
+          Plan.getConstantInt(Root->getScalarType(), Result[1 - Class]);
+      if (Condition && IsPredicate) {
+        New = Result[Class]
+                  ? Condition
+                  : Widen(Instruction::Xor, {Condition, Plan.getTrue()});
+      } else if (Condition && UseMask) {
         auto *Cast = B.insert(new VPWidenCastRecipe(
             MaskCast, Condition, ByteTy, nullptr, {}, {}, Root->getDebugLoc()));
         Cast->setExecutionFrequency(Root->getExecutionFrequency(),
@@ -6584,6 +6709,8 @@ static void lowerByteClassificationTables(VPlan &Plan, VFRange &Range,
       if (Toggle)
         New = Widen(Instruction::Xor, {Byte, New});
       Root->replaceAllUsesWith(New);
+      if (IsDeferred)
+        LoweredByteTableLoads.insert(Load);
       Changed = true;
     }
   }
@@ -6697,9 +6824,29 @@ VPlanPtr LoopVectorizationPlanner::tryToBuildVPlan(VPlanPtr Plan,
 
   VPCostContext CostCtx(*TLI, *Plan, *CM, Config);
 
+  SmallPtrSet<const LoadInst *, 4> LoweredByteTableLoads;
+  bool MustEliminateTableLoads =
+      Range.Start.isVector() && hasDeferredByteTableLoads();
   if (!OrigLoop->getHeader()->getParent()->hasOptSize())
     RUN_VPLAN_PASS(lowerByteClassificationTables, *Plan, Range, TTI,
-                   Config.CostKind);
+                   Config.CostKind, *OrigLoop, Config.getVScaleForTuning(),
+                   DeferredByteTableLoads, LoweredByteTableLoads);
+
+  // A deferred lookup must be classified and removed before we can select
+  // this vector plan. The scalar plan remains available as a cost baseline.
+  if (MustEliminateTableLoads) {
+    if (!llvm::all_of(DeferredByteTableLoads, [&](const LoadInst *Load) {
+          return LoweredByteTableLoads.contains(Load);
+        }))
+      return nullptr;
+    for (VPBasicBlock *VPBB : VPBlockUtils::blocksOnly<VPBasicBlock>(
+             vp_depth_first_deep(Plan->getEntry())))
+      for (VPRecipeBase &R : *VPBB)
+        if (R.getNumDefinedValues() == 1 &&
+            DeferredByteTableLoads.contains(dyn_cast_if_present<LoadInst>(
+                R.getVPSingleValue()->getUnderlyingValue())))
+          return nullptr;
+  }
 
   RUN_VPLAN_PASS(VPlanTransforms::makeMemOpWideningDecisions, *Plan, Range,
                  RecipeBuilder, CostCtx);
@@ -7934,6 +8081,10 @@ bool LoopVectorizePass::processLoop(Loop *L) {
   // Plan how to best vectorize.
   LVP.plan(UserVF, UserIC);
   auto [VF, BestPlanPtr] = LVP.computeBestVF();
+  // A scalar plan with deferred loads is only valid for costing. Also keep
+  // these early-exit loops single-part, including when interleaving is forced.
+  if (LVP.hasDeferredByteTableLoads() && (VF.Width.isScalar() || UserIC > 1))
+    return false;
   unsigned IC = 1;
 
   // For VPlan build stress testing of outer loops, bail after plan

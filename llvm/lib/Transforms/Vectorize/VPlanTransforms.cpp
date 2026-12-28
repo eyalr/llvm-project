@@ -3747,7 +3747,8 @@ static bool loopHasStores(VPBasicBlock *HeaderVPBB) {
 bool VPlanTransforms::handleUncountableExits(
     VPlan &Plan, OptimizationRemarkEmitter *ORE, Loop *TheLoop,
     PredicatedScalarEvolution &PSE, DominatorTree &DT, AssumptionCache *AC,
-    const VFSelectionContext &Config) {
+    const VFSelectionContext &Config,
+    SmallPtrSetImpl<const LoadInst *> *DeferredByteTableLoads) {
 #ifndef NDEBUG
   VPDominatorTree VPDT(Plan);
 #endif
@@ -3772,8 +3773,8 @@ bool VPlanTransforms::handleUncountableExits(
   // Dereferenceability is checked separately for uncountable exit loops with
   // stores, as only the loads contributing to the exit condition need to
   // be checked.
-  if (ReadOnly &&
-      !areAllLoadsDereferenceable(HeaderVPBB, TheLoop, PSE, DT, AC)) {
+  if (ReadOnly && !areAllLoadsDereferenceable(HeaderVPBB, TheLoop, PSE, DT, AC,
+                                              DeferredByteTableLoads)) {
     reportVectorizationFailure(
         "Auto-vectorization of early exit loops with potentially "
         "faulting loads is not supported",

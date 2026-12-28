@@ -1896,6 +1896,12 @@ bool LoopVectorizationLegality::isVectorizableEarlyExitLoop() {
 
   // Check non-dereferenceable loads if any.
   for (LoadInst *LI : NonDerefLoads) {
+    // The VPlan must eliminate a deferred table lookup before widening. The
+    // input load still needs the ordinary read-only early-exit checks.
+    if (!HasSideEffects &&
+        isEarlyExitByteClassificationTableLoad(*LI, *TheLoop))
+      continue;
+
     // Only support unit-stride access for now.
     int Stride = isConsecutivePtr(LI->getType(), LI->getPointerOperand());
     if (Stride != 1) {

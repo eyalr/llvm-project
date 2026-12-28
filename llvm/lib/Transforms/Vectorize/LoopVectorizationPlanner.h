@@ -36,6 +36,10 @@ class GeneratedRTChecks;
 
 namespace llvm {
 
+/// Identify a byte table load that may be removed while building the VPlan.
+/// This is not a guarantee that the load is safe to speculate.
+bool isEarlyExitByteClassificationTableLoad(LoadInst &Load, const Loop &L);
+
 class BranchProbabilityInfo;
 class LoopInfo;
 class DominatorTree;
@@ -944,6 +948,9 @@ class LoopVectorizationPlanner {
 
   SmallVector<VPlanPtr, 4> VPlans;
 
+  /// Read-only early-exit loads whose dereferenceability check was deferred.
+  SmallPtrSet<const LoadInst *, 4> DeferredByteTableLoads;
+
   /// Profitable vector factors.
   SmallVector<VectorizationFactor, 8> ProfitableVFs;
 
@@ -994,6 +1001,10 @@ public:
 
   /// Returns true if there is at least one VPlan.
   bool hasAPlan() const { return !VPlans.empty(); }
+
+  bool hasDeferredByteTableLoads() const {
+    return !DeferredByteTableLoads.empty();
+  }
 
   /// Build VPlans for the specified \p UserVF and \p UserIC if they are
   /// non-zero or all applicable candidate VFs otherwise. If vectorization and
