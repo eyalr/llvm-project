@@ -2,7 +2,21 @@
 
 [Compiler branch](https://github.com/eyalr/llvm-project/tree/simd/checked-byte-scans) · [Benchmarks and reproduction](check-bench/README.md) · [Compiler cost](check-compiler/README.md) · [Runtime verification](check-verify/README.md)
 
-**The main new result is a 3.03× speedup over the earlier SIMD compiler in an extracted SQLite JSONB scanner that copies into a local array.** The test used 82 held-out records of length 32–55, with 30 distinct strings and no strings shared with training. With a profile covering all string lengths, the three compilers produced the same executable. The complete SQLite API also showed no clear end-to-end change.
+## Complete SQL queries and full traversal
+
+On [LLVM main at 91ad302a](https://github.com/llvm/llvm-project/commit/91ad302a31fe7cf7f7bf65fcb9acc9fc56aaf55b), the automatic transformation sped up a real SQLite query that runs `instr(lower(body), 'sqlite3_malloc')`. Each compiler built the unchanged SQLite amalgamation. The input was 7,732,847 bytes of SQLite source. Both builds and an independent oracle found the same 59 matching files and 193 matching lines. The case conversion comes from the [first compiler patch](https://github.com/eyalr/llvm-project/commit/b7b732ec9785af181a36706cfa8c051d02f16f52). The newer early-exit changes preserve that gain.
+
+| Query | Speedup vs main and 95% interval | Median peak RSS in KiB, main → fork |
+| --- | ---: | ---: |
+| [One row per file, 149 rows](tip-validation/full/source-query-results.json) | 1.305× (1.248–1.409) | 11,952 → 11,952 |
+| [One row per line, 227,045 rows](tip-validation/full/source-query-results.json) | 1.080× (1.057–1.152) | 12,392 → 12,392 |
+| [Mixed generated SQL, 768 rows](tip-validation/full/mixed-query-results.json) | 1.130× (0.998–1.159) | 2,596 → 2,600 |
+
+The linked source-search executable grew by 640 bytes of code and 288 bytes of read-only data. The fresh file result confirms the [earlier run](bench/source-query-results.json). The earlier line-search interval included parity. The mixed query remains inconclusive. The [PHP controls](tip-validation/full/control-results.json) measured 13.34× for lowercase with copying and 10.72× for in-place lowercase on plain ASCII. Those are isolated PHP 7.4.33 routines. The cJSON object and executable were identical across compilers. See the [fresh measurements and reproduction steps](tip-validation/full/README.md) and [rebuild hashes](tip-validation/full/rebuild-hashes.json).
+
+## Profiled byte scans
+
+**The main new result is a 3.03× speedup over the earlier SIMD compiler in an extracted SQLite JSONB scanner that copies into a local array.** The test used 82 held-out records of length 32–55, with 30 distinct strings and no strings shared with training. With a profile covering all string lengths, the three compilers produced the same executable. The complete SQLite JSONB validation API also showed no clear end-to-end change.
 
 ## Compiler changes
 
@@ -44,6 +58,8 @@ The new check runs only on the vector edge. With long-scan training, both SIMD c
 
 The late-trained scanner executable contains 400 additional bytes of code and 272 additional bytes of read-only data vs main. The extra check accounts for 96 additional code bytes vs the parent across that executable. The late-trained Git and JSONB bounded functions grew by 17 and 35 bytes respectively vs the parent. In the distinct CITM build the local JSONB function grew by 9 bytes vs the parent and the bounded function was unchanged.
 
+The [128-bit vector experiment](short-probe/README.md) reduced the threshold to 16 bytes. It still lost to upstream on Git at 31 bytes and retained only 37–52% of the 256-bit throughput at 4,096 bytes. [Forcing two or four scalar iterations](short-unroll/README.md) failed to recover the full 31-byte deficit and increased the two symbol sizes by about 33% or 65%. Both changes were rejected.
+
 ## Build and measurement details
 
 The upstream comparison was pinned to [llvm/llvm-project at c0d4a97f](https://github.com/llvm/llvm-project/commit/c0d4a97f991185906495e98afd967911d9efbd83). The fork retains the original branch ancestry. Its first two patches start at [d79044f](https://github.com/llvm/llvm-project/commit/d79044f545fd3c332dcc5b283621ba84d77ced6e). For the measurements and full test run, the feature patches were applied over the pinned upstream changes. These are incremental LLVM 24 release builds with assertions disabled. They reuse unchanged components of snapshot `204332915b12`. Changed LLVM translation units were rebuilt, including the RISC-V selector and updated floating-point analysis sources. This is a local Linux x86-64 test. Arm validation covers compilation and machine verification only.
@@ -64,6 +80,24 @@ The final compiler passed 1,123,527 runtime comparisons. The [first-byte and mer
 The complete LLVM regression suite had [70,879 distinct tests](check-verify/llvm-lit.json), with 68,558 passes, 158 expected failures, 2,163 unsupported and zero unexpected outcomes. The [coverage comparison](check-verify/lit-coverage.json) found all 70,876 prior statuses unchanged and three new passes. Tests were run with llvm-lit in groups because the available scratch filesystem could not hold all test inputs and outputs together. Three tests killed under memory pressure passed when rerun individually. One register-allocation test timed out when the split left its AMDGPU input unstaged. Restoring that fixture resolved it. All four reruns used the same final compiler. The aggregate includes each test once.
 
 All [89 LLVM unit-test executables](check-verify/UNIT-RESULTS.md) ran. There were 13,214 passes, 18 skips and five failures. The five `raw_socket_streamTest` cases returned `Operation not permitted` on this host. Replaying the exact tests against upstream, the parent and the final LLVM libraries produced the same five failures in each. The full per-suite totals match the prior run. The OpenMP test translation unit that initially ran out of memory compiled on a serial retry, and all 1,623 frontend unit tests passed.
+
+## Recheck against newer main
+
+Upstream advanced [three commits](https://github.com/llvm/llvm-project/compare/c0d4a97f991185906495e98afd967911d9efbd83...91ad302a31fe7cf7f7bf65fcb9acc9fc56aaf55b) during the full test run. We pinned [91ad302a](https://github.com/llvm/llvm-project/commit/91ad302a31fe7cf7f7bf65fcb9acc9fc56aaf55b) for a final comparison. The changes affect the RISC-V and common GlobalISel legalizers, the separate Sandbox Vectorizer and llvm-profgen. We verified all 17 changed files against upstream, rebuilt the affected objects and relinked all three LLVM libraries. To reproduce, use the same cherry-picks below on that newer base and follow the [artifact comparison instructions](tip-validation/README.md).
+
+Every [scanner](tip-validation/scan-hashes.json) and [SQLite](tip-validation/sqlite-hashes.json) object and executable matched its corresponding timed build byte for byte. That covers eight scanner configurations and two complete SQLite configurations for each of upstream, the previous fork and the final fork. The CPU and memory figures above come from the original runs of those identical executables. Input profiles were held fixed. Compiler CPU and RSS were measured only on the earlier base.
+
+The newer build passed the same 1,123,527 runtime comparisons, all [295 targeted unit tests](tip-validation/unit.md) and the following targeted llvm-lit rerun. The full run above remains tied to `c0d4a97f`.
+
+| LLVM test directory | Pass | Expected failure | Unsupported |
+| --- | ---: | ---: | ---: |
+| Transforms/LoopVectorize | 1,239 | 0 | 393 |
+| Transforms/SandboxVectorizer | 39 | 0 | 3 |
+| CodeGen/RISCV/GlobalISel | 569 | 0 | 2 |
+| tools/llvm-profgen | 75 | 1 | 5 |
+| **Total** | **1,922** | **1** | **403** |
+
+All 2,322 previously covered results matched. Four new tests passed, covering an atomic NAND operation, two atomic and volatile vectorizer cases and [indirect tail-call profiles](tip-validation/profgen.md). The existing RISC-V `legalizer-info-validation.mir` needs assertions and remained unsupported in this release build. We ran its two non-debug FileCheck commands separately for RV32 and RV64. Both passed. The two debug-only commands remain untested.
 
 ## Reproduce from a clean checkout
 

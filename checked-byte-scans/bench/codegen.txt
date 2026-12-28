@@ -1,0 +1,21 @@
+Selected final direct-Clang loop-vectorizer remarks
+
+clang-main
+php-7.4.33_zend_operators.c:2632:30: remark: vectorized loop (vectorization width: 32, interleaved count: 1) [-Rpass=loop-vectorize]
+php-7.4.33_zend_operators.c:2653:29: remark: vectorized loop (vectorization width: 32, interleaved count: 1) [-Rpass=loop-vectorize]
+
+clang-patch
+sqlite3.c:138481:7: remark: vectorized loop (vectorization width: 32, interleaved count: 4) [-Rpass=loop-vectorize]
+sqlite3.c:138500:7: remark: vectorized loop (vectorization width: 32, interleaved count: 4) [-Rpass=loop-vectorize]
+php-7.4.33_zend_operators.c:2632:30: remark: vectorized loop (vectorization width: 32, interleaved count: 4) [-Rpass=loop-vectorize]
+php-7.4.33_zend_operators.c:2653:29: remark: vectorized loop (vectorization width: 32, interleaved count: 4) [-Rpass=loop-vectorize]
+
+Instruction counts from LLVM objdump for selected symbols
+clang-main lowerFunc 0 AVX instructions, 0 byte comparisons
+clang-main upperFunc 0 AVX instructions, 0 byte comparisons
+clang-main zend_str_tolower 43 AVX instructions, 0 byte comparisons
+clang-main zend_str_tolower_copy 43 AVX instructions, 0 byte comparisons
+clang-patch lowerFunc 42 AVX instructions, 5 byte comparisons
+clang-patch upperFunc 42 AVX instructions, 5 byte comparisons
+clang-patch zend_str_tolower 42 AVX instructions, 5 byte comparisons
+clang-patch zend_str_tolower_copy 42 AVX instructions, 5 byte comparisons
