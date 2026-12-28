@@ -7037,15 +7037,18 @@ struct ByteTableAddress {
   GlobalVariable *Table;
   Value *Index;
   unsigned IndexBits;
+  unsigned NumBytes;
 };
 
 struct ByteTableLookup {
   LoadInst *Load;
   GetElementPtrInst *GEP;
   ByteTableAddress Address;
-  VPValue *Byte;
+  VPValue *Index;
 };
 } // namespace
+
+static constexpr unsigned NibbleTableSize = 16;
 
 std::optional<ByteClassification>
 ByteClassification::get(Constant *Initializer, Type *ByteTy, unsigned IndexBits,
@@ -7113,7 +7116,8 @@ ByteClassification::classifyRanges(ArrayRef<unsigned> Values, bool Toggle,
 }
 
 static std::optional<ByteTableAddress>
-matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP) {
+matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP,
+                      bool AllowNibbleTable = false) {
   if (!Load->isSimple() || !Load->getType()->isIntegerTy(8))
     return std::nullopt;
 
@@ -7123,20 +7127,25 @@ matchByteTableAddress(LoadInst *Load, GetElementPtrInst *GEP) {
 
   const DataLayout &DL = Load->getDataLayout();
   unsigned IndexBits = DL.getIndexTypeSizeInBits(GEP->getType());
-  if (IndexBits <= 8 || !Table->getValueType()->isSized() ||
-      DL.getTypeAllocSize(Table->getValueType()).getKnownMinValue() <
-          ByteClassification::NumBytes)
+  Type *TableTy = Table->getValueType();
+  bool IsNibbleTable = AllowNibbleTable && Table->hasLocalLinkage() &&
+                       TableTy == ArrayType::get(Load->getType(), NibbleTableSize);
+  unsigned NumBytes =
+      IsNibbleTable ? NibbleTableSize : ByteClassification::NumBytes;
+  if (IndexBits <= 8 || !TableTy->isSized() ||
+      DL.getTypeAllocSize(TableTy).getKnownMinValue() < NumBytes)
     return std::nullopt;
 
   // Support both array GEPs and byte offsets into packed constants. In
-  // either case the only variable offset must be the unsigned byte index.
+  // either case, the only variable offset must be a unit-stride index.
   APInt Offset(IndexBits, 0);
   SmallMapVector<Value *, APInt, 4> VariableOffsets;
   if (!GEP->collectOffset(DL, IndexBits, VariableOffsets, Offset) ||
       !Offset.isZero() || VariableOffsets.size() != 1 ||
       !VariableOffsets.front().second.isOne())
     return std::nullopt;
-  return ByteTableAddress{Table, VariableOffsets.front().first, IndexBits};
+  return ByteTableAddress{Table, VariableOffsets.front().first, IndexBits,
+                          NumBytes};
 }
 
 static const LoadInst *
@@ -7236,6 +7245,15 @@ bool llvm::isEarlyExitByteClassificationTableLoad(LoadInst &Load,
   return Byte->getType()->isIntegerTy(8);
 }
 
+static VPValue *stripTableIndexZExt(VPValue *Index) {
+  while (auto *Ext = dyn_cast<VPInstruction>(Index)) {
+    if (Ext->getOpcode() != Instruction::ZExt)
+      break;
+    Index = Ext->getOperand(0);
+  }
+  return Index;
+}
+
 static std::optional<ByteTableLookup>
 matchByteTableLookup(VPInstruction &TableLoad) {
   auto *Load = dyn_cast_or_null<LoadInst>(TableLoad.getUnderlyingValue());
@@ -7248,30 +7266,129 @@ matchByteTableLookup(VPInstruction &TableLoad) {
   auto *GEP = dyn_cast_or_null<GetElementPtrInst>(Ptr->getUnderlyingValue());
   if (!GEP)
     return std::nullopt;
-  auto Address = matchByteTableAddress(Load, GEP);
+  auto Address = matchByteTableAddress(Load, GEP, /*AllowNibbleTable=*/true);
   if (!Address)
     return std::nullopt;
   auto *VPTable = dyn_cast<VPIRValue>(Ptr->getOperand(0));
   if (!VPTable || VPTable->getValue() != Address->Table)
     return std::nullopt;
 
-  VPValue *Byte = nullptr;
   for (unsigned I = 1; I < Ptr->getNumOperandsWithoutMask(); ++I) {
     VPValue *V = Ptr->getOperand(I);
-    if (V->getUnderlyingValue() != Address->Index ||
-        V->getScalarType()->getIntegerBitWidth() <= 8)
-      continue;
-    while (auto *Ext = dyn_cast<VPInstruction>(V)) {
-      if (Ext->getOpcode() != Instruction::ZExt)
-        break;
-      V = Ext->getOperand(0);
-    }
-    if (V->getScalarType()->isIntegerTy(8))
-      Byte = V;
+    if (V->getUnderlyingValue() == Address->Index &&
+        V->getScalarType()->getIntegerBitWidth() > 8)
+      return ByteTableLookup{Load, GEP, *Address, stripTableIndexZExt(V)};
   }
-  if (!Byte)
-    return std::nullopt;
-  return ByteTableLookup{Load, GEP, *Address, Byte};
+  return std::nullopt;
+}
+
+static bool lowerNibbleTableLookup(VPlan &Plan, VFRange &Range,
+                                   const TargetTransformInfo &TTI,
+                                   TTI::TargetCostKind CostKind,
+                                   VPInstruction &TableLoad,
+                                   const ByteTableLookup &Lookup) {
+  using namespace llvm::VPlanPatternMatch;
+  if (TableLoad.isMasked() || Range.Start.isScalable())
+    return false;
+
+  VPValue *Byte;
+  bool IsLowNibble = match(
+      Lookup.Index,
+      m_c_Binary<Instruction::And>(m_VPValue(Byte), m_SpecificInt(15)));
+  if (!IsLowNibble &&
+      !match(Lookup.Index,
+             m_Binary<Instruction::LShr>(m_VPValue(Byte), m_SpecificInt(4))))
+    return false;
+  Byte = stripTableIndexZExt(Byte);
+  if (!Byte->getScalarType()->isIntegerTy(8))
+    return false;
+
+  Type *ByteTy = Lookup.Load->getType();
+  Constant *Initializer = Lookup.Address.Table->getInitializer();
+  const DataLayout &DL = Lookup.Load->getDataLayout();
+  // Find one or two ranges where the table result is index + constant.
+  // Integer arithmetic here and in the widened recipe wraps to a byte.
+  uint8_t BaseOffset = 0, Offset = 0;
+  unsigned Split = 0;
+  for (unsigned I = 0; I != NibbleTableSize; ++I) {
+    auto *C = dyn_cast_or_null<ConstantInt>(ConstantFoldLoadFromConst(
+        Initializer, ByteTy, APInt(Lookup.Address.IndexBits, I), DL));
+    if (!C)
+      return false;
+    uint8_t Delta = C->getZExtValue() - I;
+    if (I == 0)
+      BaseOffset = Offset = Delta;
+    if (Delta == Offset)
+      continue;
+    if (Split)
+      return false;
+    Split = I;
+    Offset = Delta;
+  }
+
+  unsigned NibbleOpcode = IsLowNibble ? Instruction::And : Instruction::LShr;
+  auto LookupCost = TTI.getInstructionCost(Lookup.Load, CostKind) +
+                    TTI.getInstructionCost(Lookup.GEP, CostKind);
+  auto IsProfitable = [&](ElementCount VF) {
+    if (VF.isScalable())
+      return false;
+    auto *Bytes = VectorType::get(ByteTy, VF);
+    if (TTI.getNumberOfParts(Bytes) != 1)
+      return false;
+    auto *Preds = CmpInst::makeCmpResultType(Bytes);
+    InstructionCost Cost =
+        TTI.getArithmeticInstrCost(NibbleOpcode, Bytes, CostKind);
+    if (Split) {
+      Cost += TTI.getCmpSelInstrCost(Instruction::ICmp, Bytes, Preds,
+                                     ICmpInst::ICMP_SGT, CostKind);
+      Cost += TTI.getCmpSelInstrCost(Instruction::Select, Bytes, Preds,
+                                     ICmpInst::BAD_ICMP_PREDICATE, CostKind);
+    }
+    if (BaseOffset || Split)
+      Cost += TTI.getArithmeticInstrCost(Instruction::Add, Bytes, CostKind);
+
+    auto ScalarCost = LookupCost * VF.getFixedValue();
+    if (!Cost.isValid() || !ScalarCost.isValid() || Cost >= ScalarCost)
+      return false;
+    Align Alignment = Lookup.Load->getAlign();
+    if (!TTI.isLegalMaskedGather(Bytes, Alignment) ||
+        TTI.forceScalarizeMaskedGather(Bytes, Alignment))
+      return true;
+
+    MemIntrinsicCostAttributes Gather(Intrinsic::masked_gather, Bytes,
+                                       Lookup.GEP, /*VariableMask=*/false,
+                                       Alignment, Lookup.Load);
+    auto GatherCost = TTI.getMemIntrinsicInstrCost(Gather, CostKind);
+    return !GatherCost.isValid() || Cost < GatherCost;
+  };
+  if (!LoopVectorizationPlanner::getDecisionAndClampRange(IsProfitable, Range))
+    return false;
+
+  VPBuilder B(&TableLoad);
+  auto Constant = [&](unsigned N) { return Plan.getConstantInt(ByteTy, N); };
+  auto Widen = [&](unsigned Opcode, ArrayRef<VPValue *> Ops,
+                   const VPIRFlags &Flags = VPIRFlags()) {
+    auto *R = B.insert(new VPWidenRecipe(Opcode, Ops, Flags, {},
+                                         TableLoad.getDebugLoc()));
+    R->setExecutionFrequency(TableLoad.getExecutionFrequency(),
+                             Plan.getContext());
+    return R;
+  };
+  // Freeze before restricting the input to a nibble. Even a frozen poison
+  // value then selects an entry in the range checked above.
+  Byte = Widen(Instruction::Freeze, Byte);
+  VPValue *Nibble =
+      Widen(NibbleOpcode, {Byte, Constant(IsLowNibble ? 15 : 4)});
+  VPValue *Bias = Constant(BaseOffset);
+  if (Split) {
+    VPValue *Upper = Widen(Instruction::ICmp, {Nibble, Constant(Split - 1)},
+                           ICmpInst::ICMP_SGT);
+    Bias = Widen(Instruction::Select, {Upper, Constant(Offset), Bias});
+  }
+  VPValue *Result =
+      BaseOffset || Split ? Widen(Instruction::Add, {Nibble, Bias}) : Nibble;
+  TableLoad.replaceAllUsesWith(Result);
+  return true;
 }
 
 // Follow the classification to the scalar branch whose profile will be
@@ -7298,8 +7415,8 @@ static uint64_t getProfiledByteScanRunLength(const VPInstruction &Root,
 }
 
 // A byte lookup can be much more expensive to vectorize than to scalarize.
-// Replace small byte classes with comparisons in the vector plan. The scalar
-// fallback and remainder keep the original table lookup.
+// Replace byte classifications and small affine tables in the vector plan.
+// The scalar fallback and remainder keep the original table lookup.
 static void lowerByteClassificationTables(
     VPlan &Plan, VFRange &Range, const TargetTransformInfo &TTI,
     TTI::TargetCostKind CostKind, const Loop &L,
@@ -7322,8 +7439,18 @@ static void lowerByteClassificationTables(
       if (!Lookup)
         continue;
       auto *Load = Lookup->Load;
+      if (Lookup->Address.NumBytes == NibbleTableSize) {
+        if (lowerNibbleTableLookup(Plan, Range, TTI, CostKind, TableLoad,
+                                   *Lookup)) {
+          LoweredByteTableLoads.insert(Load);
+          Changed = true;
+        }
+        continue;
+      }
+      VPValue *Byte = Lookup->Index;
+      if (!Byte->getScalarType()->isIntegerTy(8))
+        continue;
       bool IsDeferred = DeferredByteTableLoads.contains(Load);
-      VPValue *Byte = Lookup->Byte;
 
       // A table can hold several flags. Classify the masked values when only
       // one flag (or a fixed group of flags) is used.
