@@ -319,5 +319,32 @@ exit:
   ret i64 %next
 }
 
+; Scalar iteration i writes the input read at i+2. The ordinary loop
+; vectorizer may preserve store-before-load order, but a prefix scan
+; cannot move this load ahead of the store.
+define i8 @store_two_ahead(ptr %a, i64 %n, i8 %seed) {
+; CHECK-LABEL: define i8 @store_two_ahead(
+; CHECK-NOT:   prefix.scan.body
+; CHECK:       store i8
+; CHECK:       load i8
+; CHECK:       ret i8
+entry:
+  %b = getelementptr inbounds i8, ptr %a, i64 2
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  %sum = phi i8 [ %seed, %entry ], [ %next, %loop ]
+  %p = getelementptr inbounds i8, ptr %a, i64 %i
+  %q = getelementptr inbounds i8, ptr %b, i64 %i
+  store i8 %sum, ptr %q, align 1
+  %x = load i8, ptr %p, align 1
+  %next = add i8 %sum, %x
+  %inc = add nuw i64 %i, 1
+  %done = icmp eq i64 %inc, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i8 %next
+}
+
 !0 = distinct !{!0, !1}
 !1 = !{!"llvm.loop.vectorize.disable"}

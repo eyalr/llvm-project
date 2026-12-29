@@ -79,6 +79,7 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/ADT/iterator_range.h"
+#include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
 #include "llvm/Analysis/BlockFrequencyInfo.h"
@@ -11089,7 +11090,7 @@ static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
 
 static bool
 tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
-                       ScalarEvolution &SE, LoopAccessInfoManager &LAIs,
+                       ScalarEvolution &SE, AAResults &AA,
                        TargetTransformInfo &TTI, const VectorizeOptions &Opts,
                        const LoopVectorizeHints &Hints,
                        OptimizationRemarkEmitter &ORE) {
@@ -11138,29 +11139,18 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
   if (!LoadStart || !StoreStart)
     return false;
 
-  // Identical streams are safe because each block is read before it
-  // is written. A previous-result load is carried by the scan itself.
-  if (LoadStart != StoreStart) {
-    if (!Scan->Previous) {
-      const auto &LAI = LAIs.getInfo(L);
-      Scan->CheckOverlap =
-          !LAI.canVectorizeMemory() ||
-          !LAI.getPSE().getPredicate().isAlwaysTrue() ||
-          LAI.getRuntimePointerChecking()->Need ||
-          !LAI.getDepChecker().isSafeForAnyVectorWidth();
-    } else {
-      Scan->CheckOverlap = true;
-    }
-    if (Scan->CheckOverlap &&
-        (LoadPtr->getType() != StorePtr->getType() ||
-         DL.isNonIntegralPointerType(LoadPtr->getType())))
-      return false;
-  }
-
-  // Moving an exclusive store past its input load is only legal if the
-  // two streams are independent, including within the same iteration.
+  // The vector loop always loads the inputs before storing any results.
+  // A dependence that is safe when keeping the original instruction order
+  // may be unsafe after this reordering. Query the entire memory regions,
+  // not just the elements accessed in a single iteration.
+  bool SameStream = LoadStart == StoreStart;
+  Scan->CheckOverlap = !SameStream && !AA.isNoAlias(LoadPtr, StorePtr);
   if (Scan->Store->comesBefore(Scan->Load) &&
-      (LoadStart == StoreStart || Scan->CheckOverlap))
+      (SameStream || Scan->CheckOverlap))
+    return false;
+  if (Scan->CheckOverlap &&
+      (LoadPtr->getType() != StorePtr->getType() ||
+       DL.isNonIntegralPointerType(LoadPtr->getType())))
     return false;
 
   unsigned ElemBits = ElemTy->getBitWidth();
@@ -11186,7 +11176,7 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
     // scalar loop is particularly efficient in these cases.
     bool CostX86 = !IsForced && F.getParent()->getTargetTriple().isX86();
     if (CostX86 && VF == 2 && (RegBits.getKnownMinValue() <= 128 ||
-                              LoadStart == StoreStart || Scan->CheckOverlap))
+                              SameStream || Scan->CheckOverlap))
       return false;
 
     // Passing a running sum between short scans puts both scalar/vector
@@ -11301,7 +11291,7 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       !F->hasOptSize() && !Hints.isScalableVectorizationAlwaysPreferred() &&
       Hints.getInterleave() <= 1 &&
       !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
-      tryVectorizePrefixScan(*L, *LI, *DT, *SE, *LAIs, *TTI, Opts, Hints,
+      tryVectorizePrefixScan(*L, *LI, *DT, *SE, *AA, *TTI, Opts, Hints,
                              *ORE)) {
     ++LoopsVectorized;
     return true;
