@@ -10754,6 +10754,466 @@ static bool tryVectorizeByteSearch(Loop &L, LoopInfo &LI, DominatorTree &DT,
   return false;
 }
 
+// A scan stores either the incoming (exclusive) or updated (inclusive)
+// value of an integer recurrence. Other header phis must be inductions
+// whose state we can advance to the scalar tail.
+struct PrefixScan {
+  LoadInst *Load = nullptr;
+  LoadInst *Previous = nullptr;
+  StoreInst *Store = nullptr;
+  PHINode *Accumulator = nullptr;
+  SmallVector<std::pair<PHINode *, ConstantInt *>, 2> Inductions;
+  bool IsExclusive = false;
+  bool CheckOverlap = false;
+
+  // A memory recurrence resumes by reloading the preceding store. We can
+  // splat the last output without also extracting it into a scalar register.
+  // Keep the shuffle off the carry dependence chain for narrow vectors.
+  bool useLastOutput(unsigned VF) const { return Previous && VF >= 4; }
+};
+
+static std::optional<PrefixScan> matchPrefixScan(Loop &L, ScalarEvolution &SE) {
+  if (L.getNumBlocks() != 1 || !L.isLoopSimplifyForm())
+    return std::nullopt;
+
+  auto *Header = L.getHeader();
+  auto *Branch = dyn_cast<CondBrInst>(Header->getTerminator());
+  if (!Branch || !isa<ICmpInst>(Branch->getCondition()))
+    return std::nullopt;
+
+  PrefixScan Scan;
+  for (Instruction &I : *Header) {
+    if (auto *Load = dyn_cast<LoadInst>(&I)) {
+      if (Scan.Previous || !Load->isSimple() ||
+          Load->hasPoisonGeneratingMetadata())
+        return std::nullopt;
+      if (Scan.Load)
+        Scan.Previous = Load;
+      else
+        Scan.Load = Load;
+    } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
+      if (Scan.Store || !Store->isSimple())
+        return std::nullopt;
+      Scan.Store = Store;
+    } else if (!isa<PHINode, GetElementPtrInst, CastInst, ICmpInst,
+                    DbgInfoIntrinsic, CondBrInst>(&I) &&
+               I.getOpcode() != Instruction::Add) {
+      return std::nullopt;
+    }
+  }
+
+  if (!Scan.Load || !Scan.Store)
+    return std::nullopt;
+  auto *Ty = dyn_cast<IntegerType>(Scan.Load->getType());
+  if (!Ty || !isPowerOf2_32(Ty->getBitWidth()) || Ty->getBitWidth() < 8 ||
+      Ty->getBitWidth() > 64 || Scan.Store->getValueOperand()->getType() != Ty)
+    return std::nullopt;
+
+  Value *Stored = Scan.Store->getValueOperand();
+  // A decoder can read the previous result from the output buffer instead
+  // of carrying it in a phi. Require the exact preceding element and
+  // load both operands before the store.
+  if (Scan.Previous) {
+    using namespace PatternMatch;
+    if (!Scan.Load->comesBefore(Scan.Store) ||
+        !Scan.Previous->comesBefore(Scan.Store) ||
+        !match(Stored, m_c_Add(m_Specific(Scan.Load), m_Specific(Scan.Previous))))
+      return std::nullopt;
+    auto IsPrevious = [&](LoadInst *LI) {
+      auto *GEP = dyn_cast<GetElementPtrInst>(LI->getPointerOperand());
+      if (!GEP || GEP->getPointerOperand() != Scan.Store->getPointerOperand())
+        return false;
+      const DataLayout &DL = Header->getDataLayout();
+      APInt Offset(DL.getIndexTypeSizeInBits(GEP->getType()), 0);
+      return GEP->accumulateConstantOffset(DL, Offset) &&
+             Offset == -APInt(Offset.getBitWidth(), Ty->getBitWidth() / 8);
+    };
+    if (IsPrevious(Scan.Load))
+      std::swap(Scan.Load, Scan.Previous);
+    else if (!IsPrevious(Scan.Previous))
+      return std::nullopt;
+  }
+  // Reject unrelated loops before querying ScalarEvolution for their IVs.
+  using namespace PatternMatch;
+  if (!Scan.Previous && !isa<PHINode>(Stored) &&
+      !match(Stored, m_c_Add(m_Specific(Scan.Load), m_Value())))
+    return std::nullopt;
+
+  for (PHINode &Phi : Header->phis()) {
+    Value *Next = Phi.getIncomingValueForBlock(Header);
+    if (match(Next, m_c_Add(m_Specific(&Phi), m_Specific(Scan.Load))) &&
+        (Stored == &Phi || Stored == Next)) {
+      Scan.Accumulator = &Phi;
+      Scan.IsExclusive = Stored == &Phi;
+      continue;
+    }
+
+    if (!SE.isSCEVable(Phi.getType()))
+      return std::nullopt;
+    auto *AR = dyn_cast<SCEVAddRecExpr>(SE.getSCEV(&Phi));
+    if (!AR || AR->getLoop() != &L || !AR->isAffine())
+      return std::nullopt;
+    auto *Step = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+    if (!Step)
+      return std::nullopt;
+    Scan.Inductions.emplace_back(&Phi, Step->getValue());
+  }
+
+  if (!Scan.Accumulator && !Scan.Previous)
+    return std::nullopt;
+  return Scan;
+}
+
+static SmallVector<int, 16> getPrefixShiftMask(unsigned VF, unsigned Shift) {
+  SmallVector<int, 16> Mask;
+  for (unsigned I = 0; I != VF; ++I)
+    Mask.push_back(VF - Shift + I);
+  return Mask;
+}
+
+static bool isProfitablePrefixScan(const PrefixScan &Scan, FixedVectorType *Ty,
+                                   const TargetTransformInfo &TTI) {
+  constexpr auto Kind = TTI::TCK_RecipThroughput;
+  unsigned VF = Ty->getNumElements();
+  auto MemoryCost = [&](Type *MemTy) {
+    return TTI.getMemoryOpCost(Instruction::Load, MemTy, Scan.Load->getAlign(),
+                               Scan.Load->getPointerAddressSpace(), Kind) +
+           TTI.getMemoryOpCost(Instruction::Store, MemTy, Scan.Store->getAlign(),
+                               Scan.Store->getPointerAddressSpace(), Kind);
+  };
+  auto AddCost = [&](Type *AddTy) {
+    return TTI.getArithmeticInstrCost(Instruction::Add, AddTy, Kind);
+  };
+
+  // Some backends charge the generic scalarization cost for every shuffle.
+  // For legal 128-bit vectors these particular masks lower directly to
+  // NEON vext/vdup, LSX byte shifts/replicates or Wasm SIMD shuffles.
+  const Triple &Target = Scan.Load->getModule()->getTargetTriple();
+  bool NativeShifts = Ty->getPrimitiveSizeInBits() == 128 &&
+                      (Target.isARM() || Target.isThumb() ||
+                       Target.isLoongArch() || Target.isWasm());
+  auto ShuffleCost = [&](TTI::ShuffleKind K, ArrayRef<int> Mask) {
+    return NativeShifts ? InstructionCost(1)
+                        : TTI.getShuffleCost(K, Ty, Ty, Kind, Mask);
+  };
+
+  SmallVector<int, 16> Last(VF, VF - 1);
+  unsigned CarryAdds = Scan.useLastOutput(VF) ? 1 : 2;
+  InstructionCost Cost =
+      MemoryCost(Ty) + CarryAdds * AddCost(Ty) +
+      ShuffleCost(TTI::SK_PermuteSingleSrc, Last);
+  for (unsigned Shift = 1; Shift < VF; Shift *= 2)
+    Cost += AddCost(Ty) +
+            ShuffleCost(TTI::SK_PermuteTwoSrc, getPrefixShiftMask(VF, Shift));
+  if (Scan.IsExclusive && VF > 2)
+    Cost += ShuffleCost(TTI::SK_PermuteTwoSrc, getPrefixShiftMask(VF, 1));
+
+  // One induction update, comparison and branch are paid per vector trip.
+  InstructionCost ScalarCost = MemoryCost(Ty->getElementType()) +
+                               AddCost(Ty->getElementType());
+  return Cost.isValid() && ScalarCost.isValid() &&
+         Cost + 3 < VF * (ScalarCost + 3);
+}
+
+static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
+                            Value *BackedgeCount, unsigned MinBackedges,
+                            Value *LoadStart, Value *StoreStart, Loop &L,
+                            LoopInfo &LI, DominatorTree &DT, ScalarEvolution &SE,
+                            const VectorizeOptions &Opts,
+                            OptimizationRemarkEmitter &ORE) {
+  auto *Check = L.getLoopPreheader();
+  auto *F = Check->getParent();
+  auto *IndexTy = cast<IntegerType>(BackedgeCount->getType());
+  auto *ElemTy = VecTy->getElementType();
+  unsigned VF = VecTy->getNumElements();
+  auto *Width = ConstantInt::get(IndexTy, VF);
+  DebugLoc Loc = L.getStartLoc();
+  MDNode *OrigID = L.getLoopID();
+
+  SE.forgetTopmostLoop(&L);
+  SE.forgetBlockAndLoopDispositions();
+  auto *ScalarPH = SplitBlock(Check, Check->getTerminator(), &DT, &LI, nullptr,
+                              "prefix.scan.scalar.ph");
+  auto NewBlock = [&](StringRef Name) {
+    return BasicBlock::Create(F->getContext(), Name, F, ScalarPH);
+  };
+  auto *VectorPH = NewBlock("prefix.scan.ph");
+  auto *Body = NewBlock("prefix.scan.body");
+  auto *Exit = NewBlock("prefix.scan.exit");
+  auto *OldBr = Check->getTerminator();
+  IRBuilder<> B(OldBr);
+  B.SetCurrentDebugLocation(Loc);
+  if (!isGuaranteedNotToBeUndefOrPoison(BackedgeCount, nullptr, OldBr, &DT))
+    BackedgeCount = B.CreateFreeze(BackedgeCount);
+
+  // Round the backedge count down so that the scalar tail always runs.
+  Value *Limit = B.CreateAnd(BackedgeCount,
+                            ConstantInt::getSigned(IndexTy, -int64_t(VF)),
+                            "prefix.scan.limit");
+  Value *Run =
+      B.CreateICmpUGE(BackedgeCount, ConstantInt::get(IndexTy, MinBackedges));
+  if (Scan.CheckOverlap) {
+    // For two forward unit-stride streams, only a store ahead of this
+    // load but inside its vector can clobber a later lane's input. The
+    // next vector still reads after all the preceding vector's stores.
+    LoadStart = B.CreateFreeze(LoadStart);
+    StoreStart = B.CreateFreeze(StoreStart);
+    Value *Distance =
+        B.CreateSub(B.CreatePtrToAddr(StoreStart), B.CreatePtrToAddr(LoadStart));
+    unsigned Span = VF * (ElemTy->getIntegerBitWidth() / 8);
+    Value *Bytes = ConstantInt::get(Distance->getType(), Span);
+    Run = B.CreateAnd(Run, B.CreateOr(B.CreateIsNull(Distance),
+                                     B.CreateICmpUGE(Distance, Bytes)));
+  }
+  B.CreateCondBr(Run, VectorPH, ScalarPH);
+  OldBr->eraseFromParent();
+
+  B.SetInsertPoint(VectorPH);
+  Value *Initial;
+  if (Scan.Previous) {
+    Value *Prev = B.CreateGEP(ElemTy, StoreStart, B.getInt32(-1));
+    Initial = B.CreateAlignedLoad(ElemTy, Prev, Scan.Previous->getAlign());
+  } else {
+    Initial = Scan.Accumulator->getIncomingValueForBlock(ScalarPH);
+  }
+  Value *Seed = B.CreateVectorSplat(VF, Initial);
+  B.CreateBr(Body);
+
+  B.SetInsertPoint(Body);
+  auto *Offset = B.CreatePHI(IndexTy, 2, "prefix.scan.offset");
+  auto *Carry = B.CreatePHI(VecTy, 2, "prefix.scan.carry");
+  Offset->addIncoming(ConstantInt::get(IndexTy, 0), VectorPH);
+  Carry->addIncoming(Seed, VectorPH);
+
+  auto Address = [&](Value *Start) {
+    auto *PtrIndexTy = F->getDataLayout().getIndexType(Start->getType());
+    return B.CreateGEP(ElemTy, Start, B.CreateZExtOrTrunc(Offset, PtrIndexTy));
+  };
+  Value *LoadAddr = Address(LoadStart);
+  Value *StoreAddr = Address(StoreStart);
+  Value *Partial = B.CreateAlignedLoad(VecTy, LoadAddr, Scan.Load->getAlign());
+  Value *Zero = Constant::getNullValue(VecTy);
+  // These adds may regroup even a flagged scalar recurrence. The wrapping
+  // adds preserve every defined result without introducing new poison.
+  Value *FirstShift = nullptr;
+  for (unsigned Shift = 1; Shift < VF; Shift *= 2) {
+    Value *Shifted =
+        B.CreateShuffleVector(Zero, Partial, getPrefixShiftMask(VF, Shift));
+    if (Shift == 1)
+      FirstShift = Shifted;
+    Partial = B.CreateAdd(Partial, Shifted, "prefix.scan.partial");
+  }
+
+  Value *Output = Partial;
+  if (Scan.IsExclusive)
+    Output = VF == 2 ? FirstShift
+                     : B.CreateShuffleVector(Zero, Partial,
+                                             getPrefixShiftMask(VF, 1));
+  Output = B.CreateAdd(Output, Carry);
+
+  SmallVector<int, 16> Last(VF, VF - 1);
+  Value *NextCarry;
+  if (Scan.useLastOutput(VF))
+    NextCarry = B.CreateShuffleVector(Output, Last, "prefix.scan.next.carry");
+  else
+    NextCarry = B.CreateAdd(Carry, B.CreateShuffleVector(Partial, Last),
+                            "prefix.scan.next.carry");
+  B.CreateAlignedStore(Output, StoreAddr, Scan.Store->getAlign());
+  Value *NextOffset = B.CreateAdd(Offset, Width);
+  Offset->addIncoming(NextOffset, Body);
+  Carry->addIncoming(NextCarry, Body);
+  B.CreateCondBr(B.CreateICmpNE(NextOffset, Limit), Body, Exit);
+
+  B.SetInsertPoint(Exit);
+  auto *FinalCarry = B.CreatePHI(VecTy, 1, "prefix.scan.final.carry");
+  FinalCarry->addIncoming(NextCarry, Body);
+  Value *FinalSum = B.CreateExtractElement(FinalCarry, B.getInt32(0));
+  auto *ExitBr = B.CreateBr(ScalarPH);
+
+  auto Resume = [&](PHINode *Phi, Value *ValueFromVector) {
+    B.SetInsertPoint(ScalarPH->begin());
+    auto *Merged = B.CreatePHI(Phi->getType(), 2, "prefix.scan.resume");
+    Merged->addIncoming(Phi->getIncomingValueForBlock(ScalarPH), Check);
+    Merged->addIncoming(ValueFromVector, Exit);
+    Phi->setIncomingValueForBlock(ScalarPH, Merged);
+  };
+  if (Scan.Accumulator)
+    Resume(Scan.Accumulator, FinalSum);
+  for (auto [Phi, Step] : Scan.Inductions) {
+    B.SetInsertPoint(ExitBr);
+    Value *Start = Phi->getIncomingValueForBlock(ScalarPH);
+    Value *Delta = B.CreateMul(B.CreateZExtOrTrunc(Limit, Step->getType()), Step);
+    Value *End = Start->getType()->isPointerTy() ? B.CreatePtrAdd(Start, Delta)
+                                                : B.CreateAdd(Start, Delta);
+    Resume(Phi, End);
+  }
+
+  auto *VectorLoop = LI.AllocateLoop();
+  if (auto *Parent = L.getParentLoop()) {
+    Parent->addChildLoop(VectorLoop);
+    Parent->addBasicBlockToLoop(VectorPH, LI);
+    Parent->addBasicBlockToLoop(Exit, LI);
+  } else {
+    LI.addTopLevelLoop(VectorLoop);
+  }
+  VectorLoop->addBasicBlockToLoop(Body, LI);
+  DT.applyUpdates({{DominatorTree::Insert, Check, VectorPH},
+                   {DominatorTree::Insert, VectorPH, Body},
+                   {DominatorTree::Insert, Body, Body},
+                   {DominatorTree::Insert, Body, Exit},
+                   {DominatorTree::Insert, Exit, ScalarPH}});
+
+  for (auto [NewLoop, Followup] :
+       {std::pair{VectorLoop, "llvm.loop.vectorize.followup_vectorized"},
+        std::pair{&L, "llvm.loop.vectorize.followup_epilogue"}}) {
+    if (auto ID = makeFollowupLoopID(
+            OrigID, {"llvm.loop.vectorize.followup_all", Followup})) {
+      NewLoop->setLoopID(*ID);
+    } else {
+      if (OrigID)
+        NewLoop->setLoopID(OrigID);
+      LoopVectorizeHints(Opts, NewLoop, false, ORE).setAlreadyVectorized();
+      // Avoid duplicating the shuffle tree or adding another remainder.
+      // Keep unrolling available on a separately costed short scalar path.
+      if (NewLoop == VectorLoop || MinBackedges == VF)
+        addStringMetadataToLoop(NewLoop, "llvm.loop.unroll.runtime.disable");
+    }
+  }
+  ORE.emit([&] {
+    return OptimizationRemark(LV_NAME, "VectorizedPrefixScan", Loc,
+                              L.getHeader())
+           << "vectorized integer prefix scan (vectorization width: "
+           << ore::NV("VectorizationFactor", VF) << ")";
+  });
+}
+
+static bool
+tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
+                       ScalarEvolution &SE, LoopAccessInfoManager &LAIs,
+                       TargetTransformInfo &TTI, const VectorizeOptions &Opts,
+                       const LoopVectorizeHints &Hints,
+                       OptimizationRemarkEmitter &ORE) {
+  auto &F = *L.getHeader()->getParent();
+  if (F.hasFnAttribute(Attribute::NoImplicitFloat) ||
+      F.hasFnAttribute(Attribute::SanitizeType) ||
+      F.hasFnAttribute(Attribute::SanitizeConcurrency) ||
+      F.hasFnAttribute(Attribute::SanitizeAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeHWAddress) ||
+      F.hasFnAttribute(Attribute::SanitizeMemory) ||
+      F.hasFnAttribute(Attribute::SanitizeThread) ||
+      F.hasFnAttribute(Attribute::SanitizeMemTag))
+    return false;
+  auto Scan = matchPrefixScan(L, SE);
+  if (!Scan || !TTI.isLegalToVectorizeLoad(Scan->Load) ||
+      !TTI.isLegalToVectorizeStore(Scan->Store))
+    return false;
+
+  auto *BTC = SE.getBackedgeTakenCount(&L);
+  if (isa<SCEVCouldNotCompute>(BTC))
+    return false;
+  auto *InsertPt = L.getLoopPreheader()->getTerminator();
+  SCEVExpander Expander(SE, "prefix.scan", /*PreserveLCSSA=*/true);
+  if (!Expander.isSafeToExpandAt(BTC, InsertPt))
+    return false;
+
+  Value *LoadPtr = Scan->Load->getPointerOperand();
+  Value *StorePtr = Scan->Store->getPointerOperand();
+  auto *ElemTy = cast<IntegerType>(Scan->Load->getType());
+  const DataLayout &DL = F.getDataLayout();
+  if (DL.getTypeStoreSize(ElemTy) != DL.getTypeAllocSize(ElemTy))
+    return false;
+  PredicatedScalarEvolution PSE(SE, L);
+  auto GetStart = [&](Value *Ptr) -> const SCEV * {
+    unsigned AS = Ptr->getType()->getPointerAddressSpace();
+    if (DL.getPointerSizeInBits(AS) != DL.getIndexSizeInBits(AS) ||
+        getPtrStride(PSE, ElemTy, Ptr, &L, DT, {},
+                     /*ShouldCheckWrap=*/true) != 1)
+      return nullptr;
+    auto *AR = cast<SCEVAddRecExpr>(SE.getSCEV(Ptr));
+    const SCEV *Start = AR->getStart();
+    return Expander.isSafeToExpandAt(Start, InsertPt) ? Start : nullptr;
+  };
+  const SCEV *LoadStart = GetStart(LoadPtr);
+  const SCEV *StoreStart = GetStart(StorePtr);
+  if (!LoadStart || !StoreStart)
+    return false;
+
+  // Identical streams are safe because each block is read before it
+  // is written. A previous-result load is carried by the scan itself.
+  if (LoadStart != StoreStart) {
+    if (!Scan->Previous) {
+      const auto &LAI = LAIs.getInfo(L);
+      Scan->CheckOverlap =
+          !LAI.canVectorizeMemory() ||
+          !LAI.getPSE().getPredicate().isAlwaysTrue() ||
+          LAI.getRuntimePointerChecking()->Need ||
+          !LAI.getDepChecker().isSafeForAnyVectorWidth();
+    } else {
+      Scan->CheckOverlap = true;
+    }
+    if (Scan->CheckOverlap &&
+        (LoadPtr->getType() != StorePtr->getType() ||
+         DL.isNonIntegralPointerType(LoadPtr->getType())))
+      return false;
+  }
+
+  // Moving an exclusive store past its input load is only legal if the
+  // two streams are independent, including within the same iteration.
+  if (Scan->Store->comesBefore(Scan->Load) &&
+      (LoadStart == StoreStart || Scan->CheckOverlap))
+    return false;
+
+  unsigned ElemBits = ElemTy->getBitWidth();
+  auto RegBits = TTI.getRegisterBitWidth(TTI::RGK_FixedWidthVector);
+  // Stay within a 128-bit lane on wider machines to avoid cross-lane
+  // permutes. Use a wider native type if 128 bits is not a legal size.
+  unsigned MaxVF = RegBits.getKnownMinValue() / ElemBits;
+  unsigned LaneVF = 128 / ElemBits;
+  if (MaxVF > LaneVF &&
+      TTI.isTypeLegal(FixedVectorType::get(ElemTy, LaneVF)))
+    MaxVF = LaneVF;
+  bool IsForced = Hints.getForce() == LoopVectorizeHints::FK_Enabled;
+  if (Hints.getWidth().isNonZero()) {
+    if (Hints.getWidth().isScalable() ||
+        Hints.getWidth().getFixedValue() > RegBits.getKnownMinValue() / ElemBits)
+      return false;
+    MaxVF = Hints.getWidth().getFixedValue();
+  }
+  const APInt MaxBTC = SE.getUnsignedRange(BTC).getUnsignedMax();
+  for (unsigned VF = llvm::bit_floor(MaxVF); VF >= 2; VF /= 2) {
+    // Two lanes do not amortize destructive SSE shuffles, an overlap
+    // check or the cost of an in-place update on x86. The unrolled
+    // scalar loop is particularly efficient in these cases.
+    bool CostX86 = !IsForced && F.getParent()->getTargetTriple().isX86();
+    if (CostX86 && VF == 2 && (RegBits.getKnownMinValue() <= 128 ||
+                              LoadStart == StoreStart || Scan->CheckOverlap))
+      return false;
+
+    // Passing a running sum between short scans puts both scalar/vector
+    // transfers on the critical path. Keep unrolling the short scalar case.
+    unsigned MinBackedges = VF;
+    if (CostX86 && Scan->Accumulator && !L.getUniqueExitBlock()->phis().empty() &&
+        !isa<Constant>(Scan->Accumulator->getIncomingValueForBlock(
+            L.getLoopPreheader())))
+      MinBackedges = std::max(VF, 8u);
+    auto *VecTy = FixedVectorType::get(ElemTy, VF);
+    if (MaxBTC.uge(MinBackedges) && TTI.isTypeLegal(VecTy) &&
+        (IsForced || isProfitablePrefixScan(*Scan, VecTy, TTI))) {
+      auto *Count = Expander.expandCodeFor(BTC, BTC->getType(), InsertPt);
+      auto *Src =
+          Expander.expandCodeFor(LoadStart, LoadPtr->getType(), InsertPt);
+      auto *Dst =
+          Expander.expandCodeFor(StoreStart, StorePtr->getType(), InsertPt);
+      lowerPrefixScan(*Scan, VecTy, Count, MinBackedges, Src, Dst, L, LI, DT,
+                      SE, Opts, ORE);
+      return true;
+    }
+    if (Hints.getWidth().isNonZero())
+      break;
+  }
+  return false;
+}
+
 } // namespace
 
 bool LoopVectorizePass::processLoop(Loop *L) {
@@ -10833,6 +11293,16 @@ bool LoopVectorizePass::processLoop(Loop *L) {
       !findOptionMDForLoop(L, "llvm.loop.interleave.count") &&
       !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
       tryVectorizeByteSearch(*L, *LI, *DT, *SE, *TTI, Opts, *ORE)) {
+    ++LoopsVectorized;
+    return true;
+  }
+
+  if (L->getNumBlocks() == 1 && Opts.vectorize_loops && !OptForSize &&
+      !F->hasOptSize() && !Hints.isScalableVectorizationAlwaysPreferred() &&
+      Hints.getInterleave() <= 1 &&
+      !findOptionMDForLoop(L, "llvm.loop.vectorize.predicate.enable") &&
+      tryVectorizePrefixScan(*L, *LI, *DT, *SE, *LAIs, *TTI, Opts, Hints,
+                             *ORE)) {
     ++LoopsVectorized;
     return true;
   }

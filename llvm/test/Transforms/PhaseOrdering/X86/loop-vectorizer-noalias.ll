@@ -13,7 +13,8 @@ entry:
   ret void
 }
 
-; This loop should not get vectorized.
+; Inlining introduces noalias scopes within one call, but the next call
+; reads the preceding result. A vector loop must preserve the prefix sum.
 define void @accsum(ptr noundef %vals, i64 noundef %num) #0 {
 ; CHECK-LABEL: define void @accsum(
 ; CHECK-SAME: ptr nofree noundef captures(none) [[VALS:%.*]], i64 noundef [[NUM:%.*]]) local_unnamed_addr #[[ATTR0:[0-9]+]] {
@@ -21,18 +22,55 @@ define void @accsum(ptr noundef %vals, i64 noundef %num) #0 {
 ; CHECK-NEXT:    [[CMP1:%.*]] = icmp ugt i64 [[NUM]], 1
 ; CHECK-NEXT:    br i1 [[CMP1]], label [[FOR_BODY_PREHEADER:%.*]], label [[FOR_END:%.*]]
 ; CHECK:       for.body.preheader:
+; CHECK-NEXT:    [[TMP2:%.*]] = add i64 [[NUM]], -2
+; CHECK-NEXT:    [[SCEVGEP:%.*]] = getelementptr i8, ptr [[VALS]], i64 1
+; CHECK-NEXT:    [[PREFIX_SCAN_LIMIT:%.*]] = and i64 [[TMP2]], -16
+; CHECK-NEXT:    [[TMP1:%.*]] = icmp ugt i64 [[TMP2]], 15
+; CHECK-NEXT:    br i1 [[TMP1]], label [[PREFIX_SCAN_PH:%.*]], label [[PREFIX_SCAN_SCALAR_PH:%.*]]
+; CHECK:       prefix.scan.ph:
 ; CHECK-NEXT:    [[LOAD_INITIAL:%.*]] = load i8, ptr [[VALS]], align 1
+; CHECK-NEXT:    [[DOTSPLATINSERT:%.*]] = insertelement <16 x i8> poison, i8 [[LOAD_INITIAL]], i64 0
+; CHECK-NEXT:    [[DOTSPLAT:%.*]] = shufflevector <16 x i8> [[DOTSPLATINSERT]], <16 x i8> poison, <16 x i32> zeroinitializer
 ; CHECK-NEXT:    br label [[FOR_BODY:%.*]]
+; CHECK:       prefix.scan.body:
+; CHECK-NEXT:    [[PREFIX_SCAN_OFFSET:%.*]] = phi i64 [ 0, [[PREFIX_SCAN_PH]] ], [ [[TMP12:%.*]], [[FOR_BODY]] ]
+; CHECK-NEXT:    [[PREFIX_SCAN_CARRY:%.*]] = phi <16 x i8> [ [[DOTSPLAT]], [[PREFIX_SCAN_PH]] ], [ [[PREFIX_SCAN_NEXT_CARRY:%.*]], [[FOR_BODY]] ]
+; CHECK-NEXT:    [[TMP3:%.*]] = getelementptr i8, ptr [[SCEVGEP]], i64 [[PREFIX_SCAN_OFFSET]]
+; CHECK-NEXT:    [[TMP4:%.*]] = getelementptr i8, ptr [[SCEVGEP]], i64 [[PREFIX_SCAN_OFFSET]]
+; CHECK-NEXT:    [[TMP5:%.*]] = load <16 x i8>, ptr [[TMP3]], align 1
+; CHECK-NEXT:    [[TMP6:%.*]] = shufflevector <16 x i8> [[TMP5]], <16 x i8> <i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 0>, <16 x i32> <i32 31, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14>
+; CHECK-NEXT:    [[PREFIX_SCAN_PARTIAL:%.*]] = add <16 x i8> [[TMP5]], [[TMP6]]
+; CHECK-NEXT:    [[TMP7:%.*]] = shufflevector <16 x i8> [[PREFIX_SCAN_PARTIAL]], <16 x i8> <i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 0, i8 0>, <16 x i32> <i32 30, i32 31, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13>
+; CHECK-NEXT:    [[PREFIX_SCAN_PARTIAL3:%.*]] = add <16 x i8> [[PREFIX_SCAN_PARTIAL]], [[TMP7]]
+; CHECK-NEXT:    [[TMP8:%.*]] = shufflevector <16 x i8> [[PREFIX_SCAN_PARTIAL3]], <16 x i8> <i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 0, i8 0, i8 0, i8 0>, <16 x i32> <i32 28, i32 29, i32 30, i32 31, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11>
+; CHECK-NEXT:    [[PREFIX_SCAN_PARTIAL4:%.*]] = add <16 x i8> [[PREFIX_SCAN_PARTIAL3]], [[TMP8]]
+; CHECK-NEXT:    [[TMP9:%.*]] = shufflevector <16 x i8> [[PREFIX_SCAN_PARTIAL4]], <16 x i8> <i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 poison, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0, i8 0>, <16 x i32> <i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+; CHECK-NEXT:    [[PREFIX_SCAN_PARTIAL5:%.*]] = add <16 x i8> [[PREFIX_SCAN_PARTIAL4]], [[TMP9]]
+; CHECK-NEXT:    [[TMP11:%.*]] = add <16 x i8> [[PREFIX_SCAN_PARTIAL5]], [[PREFIX_SCAN_CARRY]]
+; CHECK-NEXT:    [[PREFIX_SCAN_NEXT_CARRY]] = shufflevector <16 x i8> [[TMP11]], <16 x i8> poison, <16 x i32> <i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15, i32 15>
+; CHECK-NEXT:    store <16 x i8> [[TMP11]], ptr [[TMP4]], align 1
+; CHECK-NEXT:    [[TMP12]] = add i64 [[PREFIX_SCAN_OFFSET]], 16
+; CHECK-NEXT:    [[DOTNOT:%.*]] = icmp eq i64 [[TMP12]], [[PREFIX_SCAN_LIMIT]]
+; CHECK-NEXT:    br i1 [[DOTNOT]], label [[PREFIX_SCAN_EXIT:%.*]], label [[FOR_BODY]], !llvm.loop [[LOOP0:![0-9]+]]
+; CHECK:       prefix.scan.exit:
+; CHECK-NEXT:    [[TMP13:%.*]] = or disjoint i64 [[PREFIX_SCAN_LIMIT]], 1
+; CHECK-NEXT:    br label [[PREFIX_SCAN_SCALAR_PH]]
+; CHECK:       prefix.scan.scalar.ph:
+; CHECK-NEXT:    [[PREFIX_SCAN_RESUME:%.*]] = phi i64 [ 1, [[FOR_BODY_PREHEADER]] ], [ [[TMP13]], [[PREFIX_SCAN_EXIT]] ]
+; CHECK-NEXT:    [[TMP14:%.*]] = getelementptr i8, ptr [[VALS]], i64 [[PREFIX_SCAN_RESUME]]
+; CHECK-NEXT:    [[SCEVGEP6:%.*]] = getelementptr i8, ptr [[TMP14]], i64 -1
+; CHECK-NEXT:    [[LOAD_INITIAL1:%.*]] = load i8, ptr [[SCEVGEP6]], align 1
+; CHECK-NEXT:    br label [[FOR_BODY1:%.*]]
 ; CHECK:       for.body:
-; CHECK-NEXT:    [[STORE_FORWARDED:%.*]] = phi i8 [ [[LOAD_INITIAL]], [[FOR_BODY_PREHEADER]] ], [ [[ADD_I:%.*]], [[FOR_BODY]] ]
-; CHECK-NEXT:    [[I_02:%.*]] = phi i64 [ 1, [[FOR_BODY_PREHEADER]] ], [ [[INC:%.*]], [[FOR_BODY]] ]
+; CHECK-NEXT:    [[STORE_FORWARDED:%.*]] = phi i8 [ [[LOAD_INITIAL1]], [[PREFIX_SCAN_SCALAR_PH]] ], [ [[ADD_I:%.*]], [[FOR_BODY1]] ]
+; CHECK-NEXT:    [[I_02:%.*]] = phi i64 [ [[PREFIX_SCAN_RESUME]], [[PREFIX_SCAN_SCALAR_PH]] ], [ [[INC:%.*]], [[FOR_BODY1]] ]
 ; CHECK-NEXT:    [[ARRAYIDX:%.*]] = getelementptr inbounds i8, ptr [[VALS]], i64 [[I_02]]
-; CHECK-NEXT:    [[TMP0:%.*]] = load i8, ptr [[ARRAYIDX]], align 1, !alias.scope [[META0:![0-9]+]]
+; CHECK-NEXT:    [[TMP0:%.*]] = load i8, ptr [[ARRAYIDX]], align 1, !alias.scope [[META3:![0-9]+]]
 ; CHECK-NEXT:    [[ADD_I]] = add i8 [[TMP0]], [[STORE_FORWARDED]]
-; CHECK-NEXT:    store i8 [[ADD_I]], ptr [[ARRAYIDX]], align 1, !alias.scope [[META0]]
+; CHECK-NEXT:    store i8 [[ADD_I]], ptr [[ARRAYIDX]], align 1, !alias.scope [[META3]]
 ; CHECK-NEXT:    [[INC]] = add nuw i64 [[I_02]], 1
 ; CHECK-NEXT:    [[EXITCOND_NOT:%.*]] = icmp eq i64 [[INC]], [[NUM]]
-; CHECK-NEXT:    br i1 [[EXITCOND_NOT]], label [[FOR_END]], label [[FOR_BODY]]
+; CHECK-NEXT:    br i1 [[EXITCOND_NOT]], label [[FOR_END]], label [[FOR_BODY1]], !llvm.loop [[LOOP6:![0-9]+]]
 ; CHECK:       for.end:
 ; CHECK-NEXT:    ret void
 ;
@@ -70,7 +108,11 @@ declare void @llvm.lifetime.end.p0(ptr nocapture) #1
 
 attributes #0 = { "target-features"="+cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87"}
 ;.
-; CHECK: [[META0]] = !{[[META1:![0-9]+]]}
-; CHECK: [[META1]] = distinct !{[[META1]], [[META2:![0-9]+]], !"acc: %val"}
-; CHECK: [[META2]] = distinct !{[[META2]], i1 true, !"acc"}
+; CHECK: [[LOOP0]] = distinct !{[[LOOP0]], [[META1:![0-9]+]], [[META2:![0-9]+]]}
+; CHECK: [[META1]] = !{!"llvm.loop.isvectorized", i32 1}
+; CHECK: [[META2]] = !{!"llvm.loop.unroll.runtime.disable", i32 0}
+; CHECK: [[META3]] = !{[[META4:![0-9]+]]}
+; CHECK: [[META4]] = distinct !{[[META4]], [[META5:![0-9]+]], !"acc: %val"}
+; CHECK: [[META5]] = distinct !{[[META5]], i1 true, !"acc"}
+; CHECK: [[LOOP6]] = distinct !{[[LOOP6]], [[META1]], [[META2]]}
 ;.
