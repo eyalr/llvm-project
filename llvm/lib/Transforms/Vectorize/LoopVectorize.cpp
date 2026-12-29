@@ -10007,8 +10007,8 @@ namespace {
 struct ByteSearch {
   PHINode *Position;
   LoadInst *Load;
-  // A null base denotes pointer induction. Otherwise Position is an i64
-  // offset from Base, and the latch may compare Position + Offset to Bound.
+  // A null base denotes pointer induction. Otherwise Position is a
+  // pointer-sized index, and the latch may compare Position + Offset to Bound.
   Value *Base;
   Value *Bound;
   Value *Offset;
@@ -10102,8 +10102,9 @@ static bool matchOrdinaryBytePath(ByteSearch &S, Loop &L, Value *Next,
       return false;
   } else {
     auto *GEP = getByteSearchGEP(Next);
+    // GEP sign-extends narrow indices. An i1 true index means -1.
     if (!GEP || Incoming(GEP->getPointerOperand()) != S.Position ||
-        !GEP->getOperand(1)->getType()->isIntegerTy(64) ||
+        GEP->getOperand(1)->getType()->isIntegerTy(1) ||
         !PatternMatch::match(GEP->getOperand(1), PatternMatch::m_One()))
       return false;
   }
@@ -10198,7 +10199,9 @@ static std::optional<ByteSearch> matchByteSearch(Loop &L) {
     return std::nullopt;
 
   const DataLayout &DL = Header->getDataLayout();
-  if (DL.getPointerSizeInBits(0) != 64 || DL.getIndexSizeInBits(0) != 64 ||
+  unsigned IndexBits = DL.getIndexSizeInBits(0);
+  if ((IndexBits != 32 && IndexBits != 64) ||
+      DL.getPointerSizeInBits(0) != IndexBits ||
       DL.isNonIntegralAddressSpace(0))
     return std::nullopt;
   auto *Switch = dyn_cast<SwitchInst>(Header->getTerminator());
@@ -10215,7 +10218,8 @@ static std::optional<ByteSearch> matchByteSearch(Loop &L) {
   if (auto *GEP = getByteSearchGEP(Position)) {
     Base = GEP->getPointerOperand();
     Position = GEP->getOperand(1);
-    if (!L.isLoopInvariant(Base) || !Position->getType()->isIntegerTy(64))
+    if (!L.isLoopInvariant(Base) ||
+        !Position->getType()->isIntegerTy(IndexBits))
       return std::nullopt;
   }
   auto *PositionPhi = dyn_cast<PHINode>(Position);
@@ -10253,7 +10257,8 @@ static std::optional<ByteSearch> matchByteSearch(Loop &L) {
   ByteSearch Search{PositionPhi, Load, Base, Bound, Offset, APInt(256, 0), {}};
   if (Base) {
     if (auto *Advance = dyn_cast<ZExtInst>(Next))
-      if (Offset || !matchByteSearchNarrowState(L, Search, Advance))
+      if (IndexBits != 64 || Offset ||
+          !matchByteSearchNarrowState(L, Search, Advance))
         return std::nullopt;
     Value *Start = PositionPhi->getIncomingValueForBlock(Preheader);
     auto *StartInt = dyn_cast<ConstantInt>(Start);
@@ -10281,8 +10286,8 @@ static std::optional<ByteSearch> matchByteSearch(Loop &L) {
 static Value *byteSearchStops(IRBuilder<> &B, Value *Byte,
                               ArrayRef<ByteScanRange> Ranges) {
   auto Constant = [&](unsigned N) -> Value * {
-    if (Byte->getType()->isVectorTy())
-      return B.CreateVectorSplat(ByteScanWidth, B.getInt8(N));
+    if (auto *Ty = dyn_cast<FixedVectorType>(Byte->getType()))
+      return B.CreateVectorSplat(Ty->getNumElements(), B.getInt8(N));
     return B.getInt8(N);
   };
   Value *Stops = nullptr;
@@ -10301,7 +10306,7 @@ static Value *byteSearchStops(IRBuilder<> &B, Value *Byte,
 // The bound need not describe the allocation. The first stopping byte, if
 // any, is the final byte the scalar loop is guaranteed to read. Describe
 // that prefix to llvm.speculative.load without executing a second scan.
-static Function *createByteSearchOracle(Module &M,
+static Function *createByteSearchOracle(Module &M, unsigned VF,
                                         ArrayRef<ByteScanRange> Ranges) {
   IRBuilder<> B(M);
   auto *Ty = FunctionType::get(B.getInt64Ty(), {B.getPtrTy()}, false);
@@ -10324,16 +10329,48 @@ static Function *createByteSearchOracle(Module &M,
   Value *Byte = B.CreateLoad(B.getInt8Ty(), P);
   Value *Next = B.CreateAdd(I, B.getInt64(1));
   I->addIncoming(Next, Loop);
-  Value *Last = B.CreateICmpEQ(Next, B.getInt64(ByteScanWidth));
+  Value *Last = B.CreateICmpEQ(Next, B.getInt64(VF));
   B.CreateCondBr(B.CreateOr(Last, byteSearchStops(B, Byte, Ranges)), Exit, Loop);
   B.SetInsertPoint(Exit);
   B.CreateRet(Next);
   return F;
 }
 
+enum class ByteSearchMatch { Packed, FirstLane, ReduceMax };
+enum class ByteSearchAccess { Page, Aligned, Readable };
+
+struct ByteSearchPlan {
+  unsigned VF;
+  unsigned MaxBytes;
+  ByteSearchMatch Match;
+  ByteSearchAccess Access;
+};
+
+// A loop bound alone cannot justify an overread. On targets with no page
+// guarantee, restrict physical loads to a proven readable prefix instead.
+static unsigned getReadableBytePrefix(const ByteSearch &S, Loop &L,
+                                      DominatorTree &DT) {
+  BasicBlock *PH = L.getLoopPreheader();
+  Value *Start = S.Position->getIncomingValueForBlock(PH);
+  if (S.Base && !PatternMatch::match(Start, PatternMatch::m_Zero()))
+    return 0;
+  Value *Ptr = S.Base ? S.Base : Start;
+  const DataLayout &DL = PH->getDataLayout();
+  bool CanBeNull;
+  unsigned Size = std::min<uint64_t>(
+      Ptr->getPointerDereferenceableBytes(DL, CanBeNull, nullptr), 4096);
+  if (Size < 16 || CanBeNull)
+    return 0;
+  SimplifyQuery Q(DL, &DT, nullptr, PH->getTerminator());
+  return isDereferenceablePointer(Ptr, APInt(DL.getIndexSizeInBits(0), Size), Q)
+             ? Size
+             : 0;
+}
+
 static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
-                            Loop &L, LoopInfo &LI, DominatorTree &DT,
-                            ScalarEvolution &SE, const VectorizeOptions &Opts,
+                            const ByteSearchPlan &Plan, Loop &L, LoopInfo &LI,
+                            DominatorTree &DT, ScalarEvolution &SE,
+                            const VectorizeOptions &Opts,
                             OptimizationRemarkEmitter &ORE) {
   BasicBlock *Check = L.getLoopPreheader();
   Function *F = Check->getParent();
@@ -10350,7 +10387,11 @@ static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
   Instruction *OldBr = Check->getTerminator();
   IRBuilder<> B(OldBr);
   B.SetCurrentDebugLocation(Loc);
-  auto *Width = B.getInt64(ByteScanWidth);
+  auto *IndexTy = F->getDataLayout().getIndexType(B.getPtrTy());
+  auto Int = [&](uint64_t N) { return ConstantInt::get(IndexTy, N); };
+  auto *Width = Int(Plan.VF);
+  bool AlignLoads = Plan.Access == ByteSearchAccess::Aligned;
+  bool StayOnPage = Plan.Access == ByteSearchAccess::Page;
   // The page guard and all physical loads must use the same address
   // even if an incoming pointer or index has an undef component.
   auto Stable = [&](Value *V) -> Value * {
@@ -10370,48 +10411,153 @@ static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
              : B.CreateSub(End, Pos);
   // An early exit might make the scalar latch and its bound dead.
   Remaining = B.CreateFreeze(Remaining);
-  // Stay on the page of the first scalar load and always leave at least
-  // one scalar iteration, preserving all exit edges and their live-outs.
-  constexpr unsigned PageSize = 4096;
+  // Leave one scalar iteration, preserving all exits and their live-outs.
   Value *Addr = B.CreatePtrToAddr(Ptr);
-  Value *InPage =
-      B.CreateSub(B.getInt64(PageSize), B.CreateAnd(Addr, PageSize - 1));
-  Value *Room = B.CreateAnd(B.CreateICmpUGT(Remaining, Width),
-                            B.CreateICmpUGE(InPage, Width));
+  Value *Available = Int(Plan.MaxBytes);
+  if (StayOnPage)
+    Available = B.CreateSub(Available, B.CreateAnd(Addr, Plan.MaxBytes - 1));
+  Value *Skip = Int(0);
+  Value *Safe = nullptr;
+  if (AlignLoads) {
+    // Stay within a single tag granule on targets such as AArch64. A
+    // successful check also covers subsequent VF-byte steps from Aligned.
+    Skip = B.CreateAnd(B.CreateNeg(Addr), Plan.VF - 1);
+    Value *Aligned = B.CreateGEP(B.getInt8Ty(), Ptr, Skip);
+    Safe = B.CreateIntrinsic(Intrinsic::can_load_speculatively, {B.getPtrTy()},
+                             {Aligned, B.getInt64(Plan.VF)});
+  }
+  Value *Need = B.CreateAdd(Skip, Width);
+  Value *Room;
+  Value *Limit = nullptr;
+  if (StayOnPage && Plan.VF == 16 && !S.Base) {
+    // For short inputs, use a single comparison against the number of
+    // bytes we can actually scan. Reuse the limit in the loop latch.
+    Value *Span =
+        B.CreateBinaryIntrinsic(Intrinsic::usub_sat, Remaining, Int(1));
+    Limit = B.CreateBinaryIntrinsic(Intrinsic::umin, Available, Span);
+    Room = B.CreateICmpUGE(Limit, Need);
+  } else {
+    Room = B.CreateAnd(B.CreateICmpUGT(Remaining, Need),
+                       B.CreateICmpUGE(Available, Need));
+  }
+  if (Safe)
+    Room = B.CreateAnd(Room, Safe);
   if (S.PositionStore) {
     // Exclude overlapping induction stores, including a field beginning
     // up to three bytes before the searched range.
     Value *Dest = B.CreatePtrToAddr(S.PositionStore->getPointerOperand());
     Value *Distance = B.CreateSub(B.CreateAdd(Dest, B.getInt64(3)), Addr);
-    Value *NoOverlap = B.CreateICmpUGE(Distance, B.getInt64(PageSize + 3));
-    Value *NoWrap = B.CreateICmpULT(Start, B.getInt64((1ULL << 32) - PageSize));
+    Value *NoOverlap =
+        B.CreateICmpUGE(Distance, B.getInt64(Plan.MaxBytes + 3));
+    Value *NoWrap =
+        B.CreateICmpULT(Start, B.getInt64((1ULL << 32) - Plan.MaxBytes));
     Room = B.CreateAnd(Room, B.CreateAnd(NoOverlap, NoWrap));
   }
-  B.CreateCondBr(Room, VectorPH, ScalarPH);
+  BasicBlock *PrefixExit = nullptr;
+  PHINode *PrefixHit = nullptr;
+  SmallVector<DominatorTree::UpdateType, 16> Updates;
+  Loop *Parent = L.getParentLoop();
+  auto AddLoop = [&](BasicBlock *Header) {
+    Loop *New = LI.AllocateLoop();
+    if (Parent)
+      Parent->addChildLoop(New);
+    else
+      LI.addTopLevelLoop(New);
+    New->addBasicBlockToLoop(Header, LI);
+    return New;
+  };
+  auto RecordEdges = [&](BasicBlock *From) {
+    for (auto *To : successors(From))
+      Updates.push_back({DominatorTree::Insert, From, To});
+  };
+  if (AlignLoads) {
+    // Do not read the first aligned block until all preceding bytes have
+    // been checked. A stop in this prefix resumes at the matching byte.
+    auto Block = [&](StringRef Name) {
+      return BasicBlock::Create(Ctx, Name, F, VectorPH);
+    };
+    auto *PH = Block("byte.search.align.ph");
+    auto *Head = Block("byte.search.align");
+    auto *Step = Block("byte.search.peel");
+    PrefixExit = Block("byte.search.align.exit");
+    B.CreateCondBr(Room, PH, ScalarPH);
+    B.SetInsertPoint(PH);
+    B.CreateBr(Head);
+    B.SetInsertPoint(Head);
+    auto *I = B.CreatePHI(IndexTy, 2);
+    I->addIncoming(Int(0), PH);
+    B.CreateCondBr(B.CreateICmpEQ(I, Skip), VectorPH, Step);
+    B.SetInsertPoint(Step);
+    Value *P = B.CreateGEP(B.getInt8Ty(), Ptr, I);
+    Value *Byte = B.CreateLoad(B.getInt8Ty(), P);
+    I->addIncoming(B.CreateAdd(I, Int(1)), Step);
+    B.CreateCondBr(byteSearchStops(B, Byte, Ranges), PrefixExit, Head);
+    B.SetInsertPoint(PrefixExit);
+    PrefixHit = B.CreatePHI(IndexTy, 1);
+    PrefixHit->addIncoming(I, Step);
+    if (Parent) {
+      Parent->addBasicBlockToLoop(PH, LI);
+      Parent->addBasicBlockToLoop(PrefixExit, LI);
+    }
+    Loop *Peel = AddLoop(Head);
+    Peel->addBasicBlockToLoop(Step, LI);
+    LoopVectorizeHints(Opts, Peel, false, ORE).setAlreadyVectorized();
+    for (BasicBlock *BB : {PH, Head, Step})
+      RecordEdges(BB);
+  } else {
+    B.CreateCondBr(Room, VectorPH, ScalarPH);
+  }
   OldBr->eraseFromParent();
+  Updates.push_back(
+      {DominatorTree::Insert, Check, Check->getTerminator()->getSuccessor(0)});
 
   B.SetInsertPoint(VectorPH);
-  auto *Limit = B.CreateBinaryIntrinsic(Intrinsic::umin, InPage,
-                                        B.CreateSub(Remaining, B.getInt64(1)));
+  if (!Limit)
+    Limit = B.CreateBinaryIntrinsic(Intrinsic::umin, Available,
+                                    B.CreateSub(Remaining, Int(1)));
   B.CreateBr(Body);
 
   B.SetInsertPoint(Body);
-  auto *Index = B.CreatePHI(B.getInt64Ty(), 2, "byte.search.index");
-  Index->addIncoming(B.getInt64(0), VectorPH);
+  auto *Index = B.CreatePHI(IndexTy, 2, "byte.search.index");
+  Index->addIncoming(Skip, VectorPH);
   Value *Address = B.CreateGEP(B.getInt8Ty(), Ptr, Index);
-  auto *VecTy = FixedVectorType::get(B.getInt8Ty(), ByteScanWidth);
-  Function *Oracle = createByteSearchOracle(*F->getParent(), Ranges);
-  Value *Bytes = B.CreateIntrinsic(
+  auto *VecTy = FixedVectorType::get(B.getInt8Ty(), Plan.VF);
+  Function *Oracle = createByteSearchOracle(*F->getParent(), Plan.VF, Ranges);
+  auto *Bytes = B.CreateIntrinsic(
       Intrinsic::speculative_load, {VecTy, B.getPtrTy()},
       {Address, B.getFalse(), Oracle, Address});
-  // Unread lanes are poison. Freeze before packing so they cannot affect
+  if (AlignLoads)
+    cast<CallInst>(Bytes)->addParamAttr(
+        0, Attribute::getWithAlignment(Ctx, Align(Plan.VF)));
+  // Unread lanes are poison. Freeze before reduction so they cannot affect
   // the known first hit or the all-clear mask of a full ordinary block.
   Value *Mask = B.CreateFreeze(byteSearchStops(B, Bytes, Ranges));
-  Value *Bits = B.CreateBitCast(Mask, B.getInt32Ty());
+  // Use a native movemask when available. Other targets can find the
+  // first matching lane directly, without materializing a packed mask.
+  Value *Result, *Clear;
+  if (Plan.Match == ByteSearchMatch::Packed) {
+    Result = B.CreateBitCast(Mask, B.getIntNTy(Plan.VF));
+    Clear = B.CreateIsNull(Result);
+  } else if (Plan.Match == ByteSearchMatch::FirstLane) {
+    Result = B.CreateIntrinsic(Intrinsic::experimental_cttz_elts,
+                               {B.getInt32Ty(), Mask->getType()},
+                               {Mask, B.getFalse()});
+    Clear = B.CreateICmpEQ(Result, B.getInt32(Plan.VF));
+  } else {
+    // Let the earliest match win a horizontal maximum. Zero means all
+    // lanes were clear, including on big-endian targets.
+    SmallVector<Constant *, 32> Ranks;
+    for (unsigned I = Plan.VF; I; --I)
+      Ranks.push_back(B.getInt8(I));
+    Value *Rank = B.CreateSelect(Mask, ConstantVector::get(Ranks),
+                                 Constant::getNullValue(VecTy));
+    Result = B.CreateIntMaxReduce(Rank);
+    Clear = B.CreateIsNull(Result);
+  }
   Value *Next = B.CreateAdd(Index, Width);
   Index->addIncoming(Next, Body);
   Value *More = B.CreateICmpULE(B.CreateAdd(Next, Width), Limit);
-  B.CreateCondBr(B.CreateAnd(B.CreateIsNull(Bits), More), Body, Exit);
+  B.CreateCondBr(B.CreateAnd(Clear, More), Body, Exit);
 
   B.SetInsertPoint(Exit);
   auto Close = [&](Value *V) -> Value * {
@@ -10420,10 +10566,28 @@ static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
     return Phi;
   };
   Value *LastIndex = Close(Index);
-  Value *LastBits = Close(Bits);
-  Value *First =
-      B.CreateBinaryIntrinsic(Intrinsic::cttz, LastBits, B.getFalse());
-  Value *Advance = B.CreateAdd(LastIndex, B.CreateZExt(First, B.getInt64Ty()));
+  Value *First = Close(Result);
+  if (Plan.Match == ByteSearchMatch::Packed)
+    First = B.CreateBinaryIntrinsic(Intrinsic::cttz, First, B.getFalse());
+  else if (Plan.Match == ByteSearchMatch::ReduceMax)
+    First = B.CreateSub(B.getInt8(Plan.VF), First);
+  Value *Advance = B.CreateAdd(LastIndex, B.CreateZExtOrTrunc(First, IndexTy));
+  if (PrefixExit) {
+    auto *Join = BasicBlock::Create(Ctx, "byte.search.join", F, ScalarPH);
+    B.CreateBr(Join);
+    B.SetInsertPoint(PrefixExit);
+    B.CreateBr(Join);
+    B.SetInsertPoint(Join);
+    auto *Count = B.CreatePHI(IndexTy, 2);
+    Count->addIncoming(Advance, Exit);
+    Count->addIncoming(PrefixHit, PrefixExit);
+    Advance = Count;
+    if (Parent)
+      Parent->addBasicBlockToLoop(Exit, LI);
+    RecordEdges(PrefixExit);
+    RecordEdges(Exit);
+    Exit = Join;
+  }
   Value *Resume = S.Base ? B.CreateAdd(Start, Advance)
                          : B.CreateGEP(B.getInt8Ty(), Start, Advance);
 
@@ -10459,27 +10623,17 @@ static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
   for (auto *Phi : S.PointerMirrors)
     Merge(Phi, Mirror);
 
-  auto *VL = LI.AllocateLoop();
-  if (Loop *Parent = L.getParentLoop()) {
-    Parent->addChildLoop(VL);
+  auto *VL = AddLoop(Body);
+  if (Parent) {
     Parent->addBasicBlockToLoop(VectorPH, LI);
     Parent->addBasicBlockToLoop(Exit, LI);
     if (Done != Exit)
       Parent->addBasicBlockToLoop(Done, LI);
-  } else {
-    LI.addTopLevelLoop(VL);
   }
-  VL->addBasicBlockToLoop(Body, LI);
-  SmallVector<DominatorTree::UpdateType, 8> Updates = {
-      {DominatorTree::Insert, Check, VectorPH},
-      {DominatorTree::Insert, VectorPH, Body},
-      {DominatorTree::Insert, Body, Body},
-      {DominatorTree::Insert, Body, Exit},
-      {DominatorTree::Insert, Exit, ScalarPH}};
-  if (Done != Exit) {
-    Updates.push_back({DominatorTree::Insert, Exit, Done});
-    Updates.push_back({DominatorTree::Insert, Done, ScalarPH});
-  }
+  for (BasicBlock *BB : {VectorPH, Body, Exit})
+    RecordEdges(BB);
+  if (Done != Exit)
+    RecordEdges(Done);
   DT.applyUpdates(Updates);
   for (auto [NewLoop, Followup] :
        {std::pair{VL, "llvm.loop.vectorize.followup_vectorized"},
@@ -10494,7 +10648,7 @@ static void lowerByteSearch(const ByteSearch &S, ArrayRef<ByteScanRange> Ranges,
     return OptimizationRemark(LV_NAME, "VectorizedByteSearch", Loc,
                               L.getHeader())
            << "vectorized early-exit byte search (vectorization width: "
-           << ore::NV("VectorizationFactor", ByteScanWidth) << ")";
+           << ore::NV("VectorizationFactor", Plan.VF) << ")";
   });
 }
 
@@ -10503,10 +10657,7 @@ static bool tryVectorizeByteSearch(Loop &L, LoopInfo &LI, DominatorTree &DT,
                                    const VectorizeOptions &Opts,
                                    OptimizationRemarkEmitter &ORE) {
   Function &F = *L.getHeader()->getParent();
-  // This unaligned speculative access relies on ordinary x86-64 pages.
-  if (F.getParent()->getTargetTriple().getArch() != Triple::x86_64 ||
-      !F.getDataLayout().isLittleEndian() ||
-      F.hasFnAttribute("oracle-function") ||
+  if (F.hasFnAttribute("oracle-function") ||
       F.hasFnAttribute(Attribute::NoImplicitFloat) ||
       F.hasFnAttribute(Attribute::NullPointerIsValid) ||
       F.hasFnAttribute(Attribute::SanitizeType) ||
@@ -10517,10 +10668,6 @@ static bool tryVectorizeByteSearch(Loop &L, LoopInfo &LI, DominatorTree &DT,
       F.hasFnAttribute(Attribute::SanitizeThread) ||
       F.hasFnAttribute(Attribute::SanitizeMemTag) ||
       F.hasFnAttribute(Attribute::SpeculativeLoadHardening))
-    return false;
-  LLVMContext &Ctx = F.getContext();
-  auto *Bytes = FixedVectorType::get(Type::getInt8Ty(Ctx), ByteScanWidth);
-  if (!TTI.isTypeLegal(Bytes))
     return false;
   auto Search = matchByteSearch(L);
   if (!Search)
@@ -10533,19 +10680,79 @@ static bool tryVectorizeByteSearch(Loop &L, LoopInfo &LI, DominatorTree &DT,
   auto Ranges = getByteScanRanges(Search->StopBytes);
   if (getByteScanRangeCost(Ranges) > 7)
     return false;
-  auto *Word = Type::getInt32Ty(Ctx);
-  auto *Mask = FixedVectorType::get(Type::getInt1Ty(Ctx), ByteScanWidth);
+  const Triple &Target = F.getParent()->getTargetTriple();
+  LLVMContext &Ctx = F.getContext();
+  TypeSize Reg = TTI.getRegisterBitWidth(TTI::RGK_FixedWidthVector);
   constexpr auto Kind = TTI::TCK_RecipThroughput;
-  InstructionCost Pack = TTI.getCastInstrCost(
-      Instruction::BitCast, Word, Mask, TTI::CastContextHint::None, Kind);
-  InstructionCost Compare = TTI.getCmpSelInstrCost(
-      Instruction::ICmp, Bytes, Mask, ICmpInst::ICMP_EQ, Kind);
-  if (!Pack.isValid() || Pack > 1 || !Compare.isValid() || Compare > 1)
-    return false;
-  lowerByteSearch(*Search, Ranges, L, LI, DT, SE, Opts, ORE);
-  return true;
-}
+  for (unsigned VF : {32u, 16u}) {
+    if (Reg.getKnownMinValue() < VF * 8)
+      continue;
+    auto *Bytes = FixedVectorType::get(Type::getInt8Ty(Ctx), VF);
+    if (!TTI.isTypeLegal(Bytes))
+      continue;
+    auto *Mask = FixedVectorType::get(Type::getInt1Ty(Ctx), VF);
+    InstructionCost Compare = TTI.getCmpSelInstrCost(
+        Instruction::ICmp, Bytes, Mask, ICmpInst::ICMP_EQ, Kind);
+    if (!Compare.isValid() || Compare > 1)
+      continue;
+    ByteSearchMatch Match;
+    if (Target.isX86() || Target.isWasm() || Target.isLoongArch()) {
+      auto *Word = IntegerType::get(Ctx, VF);
+      InstructionCost Pack = TTI.getCastInstrCost(
+          Instruction::BitCast, Word, Mask, TTI::CastContextHint::None, Kind);
+      if (!F.getDataLayout().isLittleEndian() || !Pack.isValid() || Pack > 1)
+        continue;
+      Match = ByteSearchMatch::Packed;
+    } else {
+      InstructionCost First = TTI.getIntrinsicInstrCost(
+          {Intrinsic::experimental_cttz_elts, Type::getInt32Ty(Ctx),
+           {Mask, Type::getInt1Ty(Ctx)}},
+          Kind);
+      if (First.isValid() && First <= VF / 2)
+        Match = ByteSearchMatch::FirstLane;
+      else {
+        InstructionCost Reduce = TTI.getMinMaxReductionCost(
+            Intrinsic::umax, Bytes, FastMathFlags(), Kind);
+        if (!Reduce.isValid() || Reduce + getByteScanRangeCost(Ranges) > VF)
+          continue;
+        Match = ByteSearchMatch::ReduceMax;
+      }
+    }
 
+    // AArch64 requires aligned accesses within a tag granule. On X86 and
+    // hosted RISC-V retain the page guard, even with an untrusted bound.
+    // Elsewhere the entire vector must be in known readable storage.
+    ByteSearchAccess Access;
+    unsigned MaxBytes = 4096;
+    if (TTI.isLegalSpeculativeLoad(Bytes, 0)) {
+      Access = ByteSearchAccess::Aligned;
+    } else if (Target.isX86()) {
+      Access = ByteSearchAccess::Page;
+    } else if (Target.isRISCV() &&
+               (Target.isOSLinux() || Target.isOSFreeBSD()) &&
+               TTI.getMinPageSize()) {
+      MaxBytes = std::min(MaxBytes, *TTI.getMinPageSize());
+      if (!isPowerOf2_32(MaxBytes))
+        continue;
+      Access = ByteSearchAccess::Page;
+    } else {
+      MaxBytes = getReadableBytePrefix(*Search, L, DT);
+      Access = ByteSearchAccess::Readable;
+    }
+    if (MaxBytes < VF)
+      continue;
+    Align LoadAlign(Access == ByteSearchAccess::Aligned ? VF : 1);
+    InstructionCost Load =
+        TTI.getMemoryOpCost(Instruction::Load, Bytes, LoadAlign, 0, Kind);
+    if (!Load.isValid() || Load > 2)
+      continue;
+
+    ByteSearchPlan Plan{VF, MaxBytes, Match, Access};
+    lowerByteSearch(*Search, Ranges, Plan, L, LI, DT, SE, Opts, ORE);
+    return true;
+  }
+  return false;
+}
 
 } // namespace
 

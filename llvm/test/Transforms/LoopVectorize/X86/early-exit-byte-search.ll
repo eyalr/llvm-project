@@ -1,13 +1,24 @@
+; RUN: opt -passes=loop-vectorize -mtriple=i686-linux-gnu -mcpu=pentium4 -verify-each -S %s | FileCheck %s --check-prefix=I386
 ; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -verify-dom-info -verify-loop-info -verify-loop-lcssa -S %s | FileCheck %s
-; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=core2 -S %s | FileCheck %s --check-prefix=SCALAR
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=x86-64 -S %s | FileCheck %s --check-prefix=SSE
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=core2 -S %s | FileCheck %s --check-prefix=SSE
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=sandybridge -S %s | FileCheck %s --check-prefix=SSE
+; RUN: opt -passes=loop-vectorize -mtriple=i686-unknown-linux-gnu -mcpu=pentium4 -S %s | FileCheck %s --check-prefix=SSE
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=skylake-avx512 -S %s | FileCheck %s --check-prefix=CHECK
 ; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -enable-early-exit-vectorization=false -S %s | FileCheck %s --check-prefix=SCALAR
-; RUN: opt -passes=loop-vectorize -mtriple=aarch64-unknown-linux-gnu -S %s | FileCheck %s --check-prefix=SCALAR
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mattr=-sse,-sse2,-avx -S %s | FileCheck %s --check-prefix=SCALAR
 ; SCALAR-NOT: @llvm.speculative.load
 ; RUN: opt -passes='default<O3>' -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -S %s | FileCheck %s --check-prefix=OPT
 
 ; The bound may extend past the allocation. The prefix ends at the first
 ; delimiter, and no physical vector load can straddle a page boundary.
 define ptr @find_pair(ptr noundef %start, ptr %end) {
+; SSE-LABEL: define ptr @find_pair(
+; SSE:       @llvm.speculative.load.v16i8.p0
+; SSE:       [[MASK:%.*]] = freeze <16 x i1>
+; SSE-NEXT:  bitcast <16 x i1> [[MASK]] to i16
+; SSE:       call i16 @llvm.cttz.i16(i16 {{.*}}, i1 false)
+; SSE:       switch i8
 ; CHECK-LABEL: define ptr @find_pair(
 ; CHECK:       freeze i64
 ; CHECK:       and i64 {{.*}}, 4095
@@ -230,3 +241,49 @@ exit:
 ; CHECK: icmp eq i8 {{.*}}, 92
 ; CHECK: ret i64
 ; CHECK: "oracle-function"
+
+; In GEP indices, i1 true is a negative stride.
+define ptr @backwards(ptr %start, ptr %end) {
+; SSE-LABEL: define ptr @backwards(
+; SSE-NOT: byte.search
+; SSE: ret ptr
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %start, %entry ], [ %next, %latch ]
+  %c = load i8, ptr %p
+  switch i8 %c, label %latch [ i8 1, label %hit
+                              i8 2, label %hit ]
+latch:
+  %next = getelementptr inbounds i8, ptr %p, i1 true
+  %more = icmp ne ptr %next, %end
+  br i1 %more, label %loop, label %exit
+hit:
+  ret ptr %p
+exit:
+  ret ptr %end
+}
+
+define i32 @indexed(ptr noundef %src, i32 %n) {
+; I386-LABEL: define i32 @indexed(
+; I386:       and i32 {{.*}}, 4095
+; I386:       @llvm.speculative.load.v16i8.p0
+; I386:       bitcast <16 x i1> {{.*}} to i16
+entry:
+  %empty = icmp eq i32 %n, 0
+  br i1 %empty, label %exit, label %loop
+loop:
+  %i = phi i32 [ 0, %entry ], [ %next, %latch ]
+  %p = getelementptr inbounds i8, ptr %src, i32 %i
+  %c = load i8, ptr %p
+  switch i8 %c, label %latch [ i8 10, label %hit
+                              i8 13, label %hit ]
+latch:
+  %next = add nuw i32 %i, 1
+  %more = icmp ult i32 %next, %n
+  br i1 %more, label %loop, label %exit
+hit:
+  ret i32 %i
+exit:
+  ret i32 %n
+}

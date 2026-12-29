@@ -1,7 +1,7 @@
 ; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -verify-each -verify-dom-info -verify-loop-info -verify-loop-lcssa -S %s | FileCheck %s
-; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=core2 -S %s | FileCheck %s --check-prefix=SCALAR
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=core2 -S %s | FileCheck %s --check-prefix=SSE
 ; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mcpu=haswell -enable-early-exit-vectorization=false -S %s | FileCheck %s --check-prefix=SCALAR
-; RUN: opt -passes=loop-vectorize -mtriple=aarch64-unknown-linux-gnu -S %s | FileCheck %s --check-prefix=SCALAR
+; RUN: opt -passes=loop-vectorize -mtriple=x86_64-unknown-linux-gnu -mattr=-sse,-sse2,-avx -S %s | FileCheck %s --check-prefix=SCALAR
 ; SCALAR-NOT: @llvm.speculative.load
 
 ; A special path consumes an extra byte and updates a separate count. Only
@@ -53,6 +53,12 @@ exit:
 ; Guard the entire skipped prefix against aliasing the stored index and
 ; keep the vector path away from wrapping induction updates.
 define i32 @stored_position(ptr %base, ptr noundef %state, i32 %start, i64 %bound) {
+; SSE-LABEL: define i32 @stored_position(
+; SSE:       icmp uge i64 {{.*}}, 4099
+; SSE:       icmp ult i64 {{.*}}, 4294963200
+; SSE:       @llvm.speculative.load.v16i8
+; SSE:       call i16 @llvm.cttz.i16(i16 {{.*}}, i1 false)
+; SSE:       store i32 {{.*}}, ptr %state, align 4
 ; CHECK-LABEL: define i32 @stored_position(
 ; CHECK:       store i32 %start, ptr %state
 ; CHECK:       ptrtoaddr ptr %state
