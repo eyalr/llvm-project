@@ -8,7 +8,7 @@
 ; intermediate sums. Retain both the nonzero seed and the final result.
 define i32 @inclusive(ptr noalias %src, ptr noalias %dst, i64 %n, i32 %seed) {
 ; CHECK-LABEL: define i32 @inclusive(
-; CHECK:       icmp uge i64 {{.*}}, 8
+; CHECK:       icmp uge i64 {{.*}}, 4
 ; CHECK:       prefix.scan.body:
 ; CHECK:       [[CARRY:%.*]] = phi <4 x i32>
 ; CHECK:       [[DATA:%.*]] = load <4 x i32>
@@ -21,10 +21,12 @@ define i32 @inclusive(ptr noalias %src, ptr noalias %dst, i64 %n, i32 %seed) {
 ; CHECK:       [[NEXT:%.*]] = add <4 x i32> [[CARRY]], [[LAST]]
 ; CHECK:       store <4 x i32> [[OUT]]
 ; CHECK:       prefix.scan.exit:
-; CHECK:       extractelement <4 x i32>
+; CHECK:       [[FINAL:%.*]] = extractelement <4 x i32>
+; CHECK:       br i1 {{.*}}, label %exit, label %prefix.scan.scalar.ph
 ; CHECK:       prefix.scan.scalar.ph:
 ; CHECK:       phi i32 [ %seed, %entry ]
 ; CHECK:       add nsw i32
+; CHECK:       phi i32 {{.*}}[ [[FINAL]], %prefix.scan.exit ]
 ; CHECK:       ret i32
 entry:
   br label %loop
@@ -344,6 +346,109 @@ loop:
   br i1 %done, label %exit, label %loop
 exit:
   ret i8 %next
+}
+
+; A pointer loaded before the allocation cannot point into the new
+; output, even though its address escapes before the first iteration.
+declare noalias ptr @allocate(i64)
+
+define void @fresh_output(ptr %input, ptr %result, i64 %n) {
+; CHECK-LABEL: define void @fresh_output(
+; CHECK-NOT:   ptrtoaddr
+; CHECK:       prefix.scan.body:
+; CHECK:       load <2 x i64>
+; CHECK:       store <2 x i64>
+; CHECK:       ret void
+entry:
+  %a = load ptr, ptr %input
+  %b = call noalias ptr @allocate(i64 %n)
+  store ptr %b, ptr %result
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  %sum = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %p = getelementptr inbounds i64, ptr %a, i64 %i
+  %q = getelementptr inbounds i64, ptr %b, i64 %i
+  store i64 %sum, ptr %q
+  %x = load i64, ptr %p
+  %next = add i64 %sum, %x
+  %inc = add nuw i64 %i, 1
+  %done = icmp eq i64 %inc, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret void
+}
+
+; After the pointer escapes, loading through %input may read it back.
+define void @escaped_output(ptr %input, ptr %result, i64 %n) {
+; CHECK-LABEL: define void @escaped_output(
+; CHECK-NOT:   prefix.scan.body
+; CHECK:       ret void
+entry:
+  %b = call noalias ptr @allocate(i64 %n)
+  store ptr %b, ptr %result
+  %a = load ptr, ptr %input
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  %sum = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %p = getelementptr inbounds i64, ptr %a, i64 %i
+  %q = getelementptr inbounds i64, ptr %b, i64 %i
+  store i64 %sum, ptr %q
+  %x = load i64, ptr %p
+  %next = add i64 %sum, %x
+  %inc = add nuw i64 %i, 1
+  %done = icmp eq i64 %inc, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret void
+}
+
+; Four disjoint i64 inputs amortize the cross-lane shuffle on AVX2.
+define i64 @disjoint64(ptr noalias %a, ptr noalias %b, i64 %n) {
+; CHECK-LABEL: define i64 @disjoint64(
+; CHECK:       prefix.scan.body:
+; CHECK:       load <4 x i64>
+; CHECK:       add <4 x i64>
+; CHECK:       store <4 x i64>
+; CHECK:       ret i64
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  %sum = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %p = getelementptr inbounds i64, ptr %a, i64 %i
+  %q = getelementptr inbounds i64, ptr %b, i64 %i
+  %x = load i64, ptr %p
+  %next = add i64 %sum, %x
+  store i64 %next, ptr %q
+  %inc = add nuw i64 %i, 1
+  %done = icmp eq i64 %inc, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i64 %next
+}
+
+; Keep a variable-length in-place scan scalar when the caller supplies
+; the seed and consumes the final carry.
+define i32 @inplace_seeded(ptr %a, i64 %n, i32 %seed) {
+; CHECK-LABEL: define i32 @inplace_seeded(
+; CHECK-NOT:   prefix.scan.body
+; CHECK:       ret i32
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  %sum = phi i32 [ %seed, %entry ], [ %next, %loop ]
+  %p = getelementptr inbounds i32, ptr %a, i64 %i
+  %x = load i32, ptr %p
+  %next = add i32 %sum, %x
+  store i32 %next, ptr %p
+  %inc = add nuw i64 %i, 1
+  %done = icmp eq i64 %inc, %n
+  br i1 %done, label %exit, label %loop
+exit:
+  ret i32 %next
 }
 
 !0 = distinct !{!0, !1}

@@ -10766,6 +10766,7 @@ struct PrefixScan {
   SmallVector<std::pair<PHINode *, ConstantInt *>, 2> Inductions;
   bool IsExclusive = false;
   bool CheckOverlap = false;
+  bool CanExitWithCarry = false;
 
   // A memory recurrence resumes by reloading the preceding store. We can
   // splat the last output without also extracting it into a scalar register.
@@ -10818,7 +10819,8 @@ static std::optional<PrefixScan> matchPrefixScan(Loop &L, ScalarEvolution &SE) {
     using namespace PatternMatch;
     if (!Scan.Load->comesBefore(Scan.Store) ||
         !Scan.Previous->comesBefore(Scan.Store) ||
-        !match(Stored, m_c_Add(m_Specific(Scan.Load), m_Specific(Scan.Previous))))
+        !match(Stored, m_c_Add(m_Specific(Scan.Load),
+                               m_Specific(Scan.Previous))))
       return std::nullopt;
     auto IsPrevious = [&](LoadInst *LI) {
       auto *GEP = dyn_cast<GetElementPtrInst>(LI->getPointerOperand());
@@ -10947,12 +10949,15 @@ static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
   if (!isGuaranteedNotToBeUndefOrPoison(BackedgeCount, nullptr, OldBr, &DT))
     BackedgeCount = B.CreateFreeze(BackedgeCount);
 
-  // Round the backedge count down so that the scalar tail always runs.
-  Value *Limit = B.CreateAnd(BackedgeCount,
-                            ConstantInt::getSigned(IndexTy, -int64_t(VF)),
-                            "prefix.scan.limit");
-  Value *Run =
-      B.CreateICmpUGE(BackedgeCount, ConstantInt::get(IndexTy, MinBackedges));
+  // If the only live-out is the running sum, a whole number of vectors
+  // can return the carry directly. A wrapped trip count takes the scalar
+  // path. Otherwise leave at least one iteration to produce the live-outs.
+  Value *Count = BackedgeCount;
+  if (Scan.CanExitWithCarry)
+    Count = B.CreateAdd(Count, ConstantInt::get(IndexTy, 1));
+  Value *Limit = B.CreateAnd(Count, ConstantInt::getSigned(IndexTy, -int64_t(VF)),
+                             "prefix.scan.limit");
+  Value *Run = B.CreateICmpUGE(Count, ConstantInt::get(IndexTy, MinBackedges));
   if (Scan.CheckOverlap) {
     // For two forward unit-stride streams, only a store ahead of this
     // load but inside its vector can clobber a later lane's input. The
@@ -11029,7 +11034,15 @@ static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
   auto *FinalCarry = B.CreatePHI(VecTy, 1, "prefix.scan.final.carry");
   FinalCarry->addIncoming(NextCarry, Body);
   Value *FinalSum = B.CreateExtractElement(FinalCarry, B.getInt32(0));
-  auto *ExitBr = B.CreateBr(ScalarPH);
+  auto *Done = L.getUniqueExitBlock();
+  if (Scan.CanExitWithCarry) {
+    B.CreateCondBr(B.CreateICmpEQ(Count, Limit), Done, ScalarPH);
+    for (PHINode &Phi : Done->phis())
+      Phi.addIncoming(FinalSum, Exit);
+  } else {
+    B.CreateBr(ScalarPH);
+  }
+  auto *ExitBr = Exit->getTerminator();
 
   auto Resume = [&](PHINode *Phi, Value *ValueFromVector) {
     B.SetInsertPoint(ScalarPH->begin());
@@ -11043,7 +11056,8 @@ static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
   for (auto [Phi, Step] : Scan.Inductions) {
     B.SetInsertPoint(ExitBr);
     Value *Start = Phi->getIncomingValueForBlock(ScalarPH);
-    Value *Delta = B.CreateMul(B.CreateZExtOrTrunc(Limit, Step->getType()), Step);
+    Value *Delta =
+        B.CreateMul(B.CreateZExtOrTrunc(Limit, Step->getType()), Step);
     Value *End = Start->getType()->isPointerTy() ? B.CreatePtrAdd(Start, Delta)
                                                 : B.CreateAdd(Start, Delta);
     Resume(Phi, End);
@@ -11063,6 +11077,11 @@ static void lowerPrefixScan(const PrefixScan &Scan, FixedVectorType *VecTy,
                    {DominatorTree::Insert, Body, Body},
                    {DominatorTree::Insert, Body, Exit},
                    {DominatorTree::Insert, Exit, ScalarPH}});
+
+  if (Scan.CanExitWithCarry) {
+    DT.insertEdge(Exit, Done);
+    formDedicatedExitBlocks(&L, &DT, &LI, nullptr, /*PreserveLCSSA=*/true);
+  }
 
   for (auto [NewLoop, Followup] :
        {std::pair{VectorLoop, "llvm.loop.vectorize.followup_vectorized"},
@@ -11144,7 +11163,16 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
   // may be unsafe after this reordering. Query the entire memory regions,
   // not just the elements accessed in a single iteration.
   bool SameStream = LoadStart == StoreStart;
-  Scan->CheckOverlap = !SameStream && !AA.isNoAlias(LoadPtr, StorePtr);
+  if (!SameStream) {
+    // As in LoopAccessAnalysis, account for when a fresh allocation
+    // first escapes and consider accesses from different iterations.
+    EarliestEscapeAnalysis EEA(DT, &LI);
+    BatchAAResults BAA(AA, &EEA);
+    BAA.enableCrossIterationMode();
+    Scan->CheckOverlap =
+        !BAA.isNoAlias(MemoryLocation::getBeforeOrAfter(LoadPtr),
+                       MemoryLocation::getBeforeOrAfter(StorePtr));
+  }
   if (Scan->Store->comesBefore(Scan->Load) &&
       (SameStream || Scan->CheckOverlap))
     return false;
@@ -11154,15 +11182,41 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
     return false;
 
   unsigned ElemBits = ElemTy->getBitWidth();
+  bool IsForced = Hints.getForce() == LoopVectorizeHints::FK_Enabled;
+  bool CostX86 = !IsForced && F.getParent()->getTargetTriple().isX86();
+  auto *Done = L.getUniqueExitBlock();
+  bool Seeded = Scan->Accumulator && !Done->phis().empty() &&
+                !isa<Constant>(Scan->Accumulator->getIncomingValueForBlock(
+                    L.getLoopPreheader()));
+  if (CostX86 && Seeded) {
+    // Short in-place scans that feed their sum to the next call serialize
+    // the scalar/vector transfers. Require evidence of a longer trip count.
+    if (SameStream && ElemBits >= 32) {
+      auto TC = getSmallBestKnownTC(Opts, PSE, &L, /*CanUseConstantMax=*/false);
+      if (!TC || TC->getKnownMinValue() < 16)
+        return false;
+    }
+    if (!SameStream && !Scan->CheckOverlap) {
+      Value *Update = Scan->Accumulator->getIncomingValueForBlock(L.getHeader());
+      Scan->CanExitWithCarry = llvm::all_of(Done->phis(), [&](PHINode &Phi) {
+        return Phi.getIncomingValueForBlock(L.getHeader()) == Update;
+      });
+    }
+  }
+
   auto RegBits = TTI.getRegisterBitWidth(TTI::RGK_FixedWidthVector);
-  // Stay within a 128-bit lane on wider machines to avoid cross-lane
-  // permutes. Use a wider native type if 128 bits is not a legal size.
+  // Prefer one 128-bit lane. For disjoint i64 scans on AVX2 the extra
+  // permutes pay for themselves by doubling the work per carry. A two-lane
+  // exclusive scan with no live-out can reuse its first shift instead.
   unsigned MaxVF = RegBits.getKnownMinValue() / ElemBits;
   unsigned LaneVF = 128 / ElemBits;
+  if (CostX86 && ElemBits == 64 && !SameStream && !Scan->CheckOverlap &&
+      (!Scan->IsExclusive || Scan->CanExitWithCarry) && MaxVF >= 4 &&
+      TTI.isTypeLegal(FixedVectorType::get(ElemTy, 4)))
+    LaneVF = 4;
   if (MaxVF > LaneVF &&
       TTI.isTypeLegal(FixedVectorType::get(ElemTy, LaneVF)))
     MaxVF = LaneVF;
-  bool IsForced = Hints.getForce() == LoopVectorizeHints::FK_Enabled;
   if (Hints.getWidth().isNonZero()) {
     if (Hints.getWidth().isScalable() ||
         Hints.getWidth().getFixedValue() > RegBits.getKnownMinValue() / ElemBits)
@@ -11174,7 +11228,6 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
     // Two lanes do not amortize destructive SSE shuffles, an overlap
     // check or the cost of an in-place update on x86. The unrolled
     // scalar loop is particularly efficient in these cases.
-    bool CostX86 = !IsForced && F.getParent()->getTargetTriple().isX86();
     if (CostX86 && VF == 2 && (RegBits.getKnownMinValue() <= 128 ||
                               SameStream || Scan->CheckOverlap))
       return false;
@@ -11182,9 +11235,7 @@ tryVectorizePrefixScan(Loop &L, LoopInfo &LI, DominatorTree &DT,
     // Passing a running sum between short scans puts both scalar/vector
     // transfers on the critical path. Keep unrolling the short scalar case.
     unsigned MinBackedges = VF;
-    if (CostX86 && Scan->Accumulator && !L.getUniqueExitBlock()->phis().empty() &&
-        !isa<Constant>(Scan->Accumulator->getIncomingValueForBlock(
-            L.getLoopPreheader())))
+    if (CostX86 && Seeded && !Scan->CanExitWithCarry)
       MinBackedges = std::max(VF, 8u);
     auto *VecTy = FixedVectorType::get(ElemTy, VF);
     if (MaxBTC.uge(MinBackedges) && TTI.isTypeLegal(VecTy) &&
